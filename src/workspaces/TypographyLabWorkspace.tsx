@@ -182,14 +182,14 @@ export const TypographyLabWorkspace: React.FC = () => {
     <div className="mx-auto max-w-7xl space-y-6 py-2">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Live Specimen Preview */}
-        <section className="lg:col-span-7 neu-surface rounded-3xl p-6 flex flex-col justify-between gap-6">
+        <section className="lg:col-span-7 neu-surface rounded-3xl p-4 sm:p-6 flex flex-col justify-between gap-4 sm:gap-6">
           <div className="space-y-4">
-            <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
               <span>{activeFont.name} · {activeFont.category} · Bundled Offline</span>
               <span className="font-mono-tabular">{fontSize}px / {lineHeight}</span>
             </div>
 
-            <div className="neu-inset rounded-2xl p-6 min-h-56 flex flex-col justify-center gap-4">
+            <div className="neu-inset rounded-2xl p-4 sm:p-6 min-h-40 sm:min-h-56 flex flex-col justify-center gap-4 overflow-x-auto">
               <div
                 contentEditable
                 suppressContentEditableWarning
@@ -224,14 +224,14 @@ export const TypographyLabWorkspace: React.FC = () => {
             </div>
           </div>
 
-          <div className="neu-inset rounded-2xl p-4 flex items-start justify-between gap-3">
-            <pre className="font-mono-tabular text-xs text-[var(--text-primary)] overflow-x-auto">
+          <div className="neu-inset rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row items-stretch sm:items-start justify-between gap-3">
+            <pre className="font-mono-tabular text-xs text-[var(--text-primary)] w-full overflow-x-auto">
               {cssSnippet}
             </pre>
             <button
               type="button"
               onClick={() => void handleCopy()}
-              className="neu-btn-accent flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold shrink-0 cursor-pointer"
+              className="neu-btn-accent flex items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold shrink-0 self-end sm:self-auto cursor-pointer"
             >
               {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
               <span>Copy CSS</span>

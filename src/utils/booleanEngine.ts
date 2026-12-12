@@ -24,6 +24,8 @@ export interface PlanarRegion {
   interiorPoint: Pt;
   area: number;
   fill: string;
+  contours?: Pt[][];
+  bounds?: {minX: number; minY: number; maxX: number; maxY: number};
 }
 
 const SNAP_EPS = 0.025;
@@ -55,7 +57,7 @@ function pointInRing(p: Pt, ring: Pt[]): boolean {
   return inside;
 }
 
-function pointInContours(p: Pt, contours: Pt[][]): boolean {
+export function pointInContours(p: Pt, contours: Pt[][]): boolean {
   let inside = false;
   for (const c of contours) {
     if (c.length >= 3 && pointInRing(p, c)) {
@@ -644,40 +646,423 @@ function buildPlanarFaces(shapeContours: Pt[][][]): {
 }
 
 /**
- * Simplifies collinear runs in a closed ring (`tol` in px) cleanly without rounding corners.
+ * Removes clustered micro-vertices (< 0.55px) and iteratively collapses collinear
+ * intermediate vertices along straight edges so straight sides never accumulate extra corners.
  */
-function simplifyCollinearRing(ring: Pt[], tol = 0.08): Pt[] {
+function simplifyCollinearRing(ring: Pt[], tol = 0.28): Pt[] {
   if (ring.length <= 3) return ring;
-  const out: Pt[] = [];
+
+  // 1. Collapse ultra-short degenerate segments around intersection crossings
+  let work: Pt[] = [];
+  for (let i = 0; i < ring.length; i += 1) {
+    const p = ring[i];
+    if (work.length === 0 || ptDist(work[work.length - 1], p) >= 0.55) {
+      work.push(p);
+    }
+  }
+  if (work.length >= 2 && ptDist(work[0], work[work.length - 1]) < 0.55) {
+    work.pop();
+  }
+  if (work.length <= 3) return ring;
+
+  // 2. Iterative collinear elimination until stable
+  for (let pass = 0; pass < 8; pass += 1) {
+    if (work.length <= 3) break;
+    const out: Pt[] = [];
+    const n = work.length;
+    let removedAny = false;
+    for (let i = 0; i < n; i += 1) {
+      const prev = out.length > 0 ? out[out.length - 1] : work[(i - 1 + n) % n];
+      const curr = work[i];
+      const next = work[(i + 1) % n];
+      const dx = next.x - prev.x;
+      const dy = next.y - prev.y;
+      const len = Math.hypot(dx, dy);
+      if (len > 1e-4 && out.length + (n - i) > 3) {
+        const perp = Math.abs(dx * (curr.y - prev.y) - dy * (curr.x - prev.x)) / len;
+        const proj = ((curr.x - prev.x) * dx + (curr.y - prev.y) * dy) / (len * len);
+        if (perp <= tol && proj >= -0.02 && proj <= 1.02) {
+          removedAny = true;
+          continue;
+        }
+      }
+      out.push(curr);
+    }
+    work = out;
+    if (!removedAny) break;
+  }
+  return work.length >= 3 ? work : ring;
+}
+
+interface CubicSeg {
+  c1: Pt;
+  c2: Pt;
+  end: Pt;
+}
+
+function computeChordParams(pts: Pt[]): number[] {
+  const n = pts.length;
+  const u: number[] = [0];
+  for (let i = 1; i < n; i += 1) {
+    u.push(u[i - 1] + ptDist(pts[i - 1], pts[i]));
+  }
+  const totalU = u[n - 1] || 1;
+  for (let i = 1; i < n; i += 1) u[i] /= totalU;
+  return u;
+}
+
+function fitCubicSegmentWithParams(
+  pts: Pt[],
+  u: number[],
+  tHat1: Pt,
+  tHat2: Pt
+): CubicSeg | null {
+  const n = pts.length;
+  if (n < 2) return null;
+  const p0 = pts[0];
+  const pEnd = pts[n - 1];
+  const chordLen = ptDist(p0, pEnd);
+  if (chordLen < 1e-3) return null;
+
+  if (n === 2) {
+    const d = chordLen / 3;
+    return {
+      c1: {x: p0.x + tHat1.x * d, y: p0.y + tHat1.y * d},
+      c2: {x: pEnd.x + tHat2.x * d, y: pEnd.y + tHat2.y * d},
+      end: pEnd,
+    };
+  }
+
+  let c00 = 0;
+  let c01 = 0;
+  let c11 = 0;
+  let x0 = 0;
+  let x1 = 0;
+
+  for (let i = 0; i < n; i += 1) {
+    const t = u[i];
+    const omt = 1 - t;
+    const b0 = omt * omt * omt;
+    const b1 = 3 * omt * omt * t;
+    const b2 = 3 * omt * t * t;
+    const b3 = t * t * t;
+
+    const a1x = tHat1.x * b1;
+    const a1y = tHat1.y * b1;
+    const a2x = tHat2.x * b2;
+    const a2y = tHat2.y * b2;
+
+    c00 += a1x * a1x + a1y * a1y;
+    c01 += a1x * a2x + a1y * a2y;
+    c11 += a2x * a2x + a2y * a2y;
+
+    const tmpx = pts[i].x - ((b0 + b1) * p0.x + (b2 + b3) * pEnd.x);
+    const tmpy = pts[i].y - ((b0 + b1) * p0.y + (b2 + b3) * pEnd.y);
+    x0 += a1x * tmpx + a1y * tmpy;
+    x1 += a2x * tmpx + a2y * tmpy;
+  }
+
+  const det = c00 * c11 - c01 * c01;
+  let alpha1 = det > 1e-6 ? (x0 * c11 - x1 * c01) / det : chordLen / 3;
+  let alpha2 = det > 1e-6 ? (c00 * x1 - c01 * x0) / det : chordLen / 3;
+
+  const minAlpha = chordLen * 0.04;
+  const maxAlpha = chordLen * 1.85;
+  if (
+    !Number.isFinite(alpha1) ||
+    !Number.isFinite(alpha2) ||
+    alpha1 < minAlpha ||
+    alpha2 < minAlpha ||
+    alpha1 > maxAlpha ||
+    alpha2 > maxAlpha
+  ) {
+    const segLen = chordLen / 3;
+    alpha1 = segLen;
+    alpha2 = segLen;
+  }
+
+  return {
+    c1: {x: p0.x + tHat1.x * alpha1, y: p0.y + tHat1.y * alpha1},
+    c2: {x: pEnd.x + tHat2.x * alpha2, y: pEnd.y + tHat2.y * alpha2},
+    end: pEnd,
+  };
+}
+
+function evalCubic(p0: Pt, seg: CubicSeg, t: number): Pt {
+  const omt = 1 - t;
+  const b0 = omt * omt * omt;
+  const b1 = 3 * omt * omt * t;
+  const b2 = 3 * omt * t * t;
+  const b3 = t * t * t;
+  return {
+    x: b0 * p0.x + b1 * seg.c1.x + b2 * seg.c2.x + b3 * seg.end.x,
+    y: b0 * p0.y + b1 * seg.c1.y + b2 * seg.c2.y + b3 * seg.end.y,
+  };
+}
+
+function reparameterizeNewton(pts: Pt[], p0: Pt, seg: CubicSeg, u: number[]): number[] {
+  const out = [...u];
+  for (let i = 1; i < pts.length - 1; i += 1) {
+    const t = out[i];
+    const omt = 1 - t;
+    const q = evalCubic(p0, seg, t);
+    const q1x =
+      3 * omt * omt * (seg.c1.x - p0.x) +
+      6 * omt * t * (seg.c2.x - seg.c1.x) +
+      3 * t * t * (seg.end.x - seg.c2.x);
+    const q1y =
+      3 * omt * omt * (seg.c1.y - p0.y) +
+      6 * omt * t * (seg.c2.y - seg.c1.y) +
+      3 * t * t * (seg.end.y - seg.c2.y);
+    const q2x = 6 * omt * (seg.c2.x - 2 * seg.c1.x + p0.x) + 6 * t * (seg.end.x - 2 * seg.c2.x + seg.c1.x);
+    const q2y = 6 * omt * (seg.c2.y - 2 * seg.c1.y + p0.y) + 6 * t * (seg.end.y - 2 * seg.c2.y + seg.c1.y);
+    const dx = q.x - pts[i].x;
+    const dy = q.y - pts[i].y;
+    const num = dx * q1x + dy * q1y;
+    const den = q1x * q1x + q1y * q1y + dx * q2x + dy * q2y;
+    if (Math.abs(den) > 1e-6) {
+      const cand = t - num / den;
+      const lo = out[i - 1] + 1e-5;
+      const hi = (i + 1 < out.length ? out[i + 1] : 1) - 1e-5;
+      if (cand > lo && cand < hi) out[i] = cand;
+    }
+  }
+  return out;
+}
+
+function normalizeVec(dx: number, dy: number): Pt {
+  const l = Math.hypot(dx, dy) || 1;
+  return {x: dx / l, y: dy / l};
+}
+
+/**
+ * Estimates smooth endpoint tangents using 3-point Lagrange quadratic derivative when available
+ * so short split stubs at Boolean intersections do not skew cubic tangents.
+ */
+function estimateSpanTangents(pts: Pt[]): {tHat1: Pt; tHat2: Pt} {
+  const n = pts.length;
+  let tHat1 = normalizeVec(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+  let tHat2 = normalizeVec(pts[n - 2].x - pts[n - 1].x, pts[n - 2].y - pts[n - 1].y);
+
+  if (n >= 3) {
+    const d1 = ptDist(pts[0], pts[1]);
+    const d2 = ptDist(pts[1], pts[2]);
+    if (d1 > 0.25 && d2 > 0.25) {
+      const k1 = (d1 + d2) / (d1 * d2);
+      const k2 = d1 / ((d1 + d2) * d2);
+      const tx = (pts[1].x - pts[0].x) * k1 - (pts[2].x - pts[0].x) * k2;
+      const ty = (pts[1].y - pts[0].y) * k1 - (pts[2].y - pts[0].y) * k2;
+      if (Math.hypot(tx, ty) > 1e-4) tHat1 = normalizeVec(tx, ty);
+    }
+
+    const e1 = ptDist(pts[n - 1], pts[n - 2]);
+    const e2 = ptDist(pts[n - 2], pts[n - 3]);
+    if (e1 > 0.25 && e2 > 0.25) {
+      const k1 = (e1 + e2) / (e1 * e2);
+      const k2 = e1 / ((e1 + e2) * e2);
+      const tx = (pts[n - 2].x - pts[n - 1].x) * k1 - (pts[n - 3].x - pts[n - 1].x) * k2;
+      const ty = (pts[n - 2].y - pts[n - 1].y) * k1 - (pts[n - 3].y - pts[n - 1].y) * k2;
+      if (Math.hypot(tx, ty) > 1e-4) tHat2 = normalizeVec(tx, ty);
+    }
+  }
+
+  return {tHat1, tHat2};
+}
+
+function measureCubicError(pts: Pt[], seg: CubicSeg, u: number[]): {worstErr: number; splitIdx: number} {
+  let worstErr = 0;
+  let splitIdx = Math.floor(pts.length / 2);
+  const p0 = pts[0];
+  for (let i = 1; i < pts.length - 1; i += 1) {
+    const ev = evalCubic(p0, seg, u[i]);
+    const err = ptDist(pts[i], ev);
+    if (err > worstErr) {
+      worstErr = err;
+      splitIdx = i;
+    }
+  }
+  return {worstErr, splitIdx};
+}
+
+function fitPolyChainToCubics(
+  pts: Pt[],
+  tHat1: Pt,
+  tHat2: Pt,
+  maxErr = 0.65,
+  depth = 0
+): CubicSeg[] | null {
+  const n = pts.length;
+  if (n < 2) return null;
+
+  let u = computeChordParams(pts);
+  let seg = fitCubicSegmentWithParams(pts, u, tHat1, tHat2);
+  if (!seg) return null;
+
+  let {worstErr, splitIdx} = measureCubicError(pts, seg, u);
+  if (worstErr > maxErr && worstErr < maxErr * 14 && n >= 4) {
+    for (let iter = 0; iter < 2; iter += 1) {
+      u = reparameterizeNewton(pts, pts[0], seg, u);
+      const refined = fitCubicSegmentWithParams(pts, u, tHat1, tHat2);
+      if (!refined) break;
+      const m = measureCubicError(pts, refined, u);
+      if (m.worstErr < worstErr) {
+        seg = refined;
+        worstErr = m.worstErr;
+        splitIdx = m.splitIdx;
+      }
+      if (worstErr <= maxErr) break;
+    }
+  }
+
+  // Also reject single-cubic attempts on arcs turning >= 140deg (chord turns back / self-bulges)
+  const chordDir = normalizeVec(pts[n - 1].x - pts[0].x, pts[n - 1].y - pts[0].y);
+  const needsArcSplit =
+    depth === 0 &&
+    n >= 6 &&
+    (tHat1.x * chordDir.x + tHat1.y * chordDir.y < 0.25 ||
+      -tHat2.x * chordDir.x - tHat2.y * chordDir.y < 0.25);
+
+  if (!needsArcSplit && (worstErr <= maxErr || depth >= 4 || n <= 3)) {
+    return [seg];
+  }
+
+  const safeSplit = Math.max(1, Math.min(n - 2, needsArcSplit ? Math.floor(n / 2) : splitIdx));
+  const prev = pts[Math.max(0, safeSplit - 1)];
+  const next = pts[Math.min(n - 1, safeSplit + 1)];
+  const midTangentRight = normalizeVec(next.x - prev.x, next.y - prev.y);
+  const midTangentLeft = {x: -midTangentRight.x, y: -midTangentRight.y};
+
+  const left = fitPolyChainToCubics(
+    pts.slice(0, safeSplit + 1),
+    tHat1,
+    midTangentLeft,
+    maxErr,
+    depth + 1
+  );
+  const right = fitPolyChainToCubics(
+    pts.slice(safeSplit),
+    midTangentRight,
+    tHat2,
+    maxErr,
+    depth + 1
+  );
+  if (!left || !right) return [seg];
+  return [...left, ...right];
+}
+
+/**
+ * Converts a simplified polygon ring into clean SVG path commands:
+ * - Preserves sharp corners and straight edges as minimal `M / L / Z` anchors.
+ * - Reconstructs dense smooth curved runs (circles, ellipses, rounded corners, arcs)
+ *   into minimal cubic Bézier `C` curves instead of dozens of jagged polygon corners.
+ */
+function ringToCleanSvgPath(ring: Pt[]): string {
   const n = ring.length;
+  if (n < 3) return '';
+
+  // Identify true geometric corners vs smoothly sampled curve vertices
+  const isCorner = new Array<boolean>(n).fill(false);
+  const edgeLens = ring.map((p, i) => ptDist(p, ring[(i + 1) % n]));
   for (let i = 0; i < n; i += 1) {
     const prev = ring[(i - 1 + n) % n];
     const curr = ring[i];
     const next = ring[(i + 1) % n];
-    const dx = next.x - prev.x;
-    const dy = next.y - prev.y;
-    const len = Math.hypot(dx, dy);
-    if (len > 1e-4) {
-      const dist = Math.abs(dx * (curr.y - prev.y) - dy * (curr.x - prev.x)) / len;
-      if (dist <= tol && out.length + (n - i) > 3) {
-        continue;
+    const lenPrevPrev = edgeLens[(i - 2 + n) % n];
+    const len1 = edgeLens[(i - 1 + n) % n];
+    const len2 = edgeLens[i];
+    const lenNextNext = edgeLens[(i + 1) % n];
+    const u = normalizeVec(curr.x - prev.x, curr.y - prev.y);
+    const v = normalizeVec(next.x - curr.x, next.y - curr.y);
+    const dot = Math.max(-1, Math.min(1, u.x * v.x + u.y * v.y));
+    const turnAngle = Math.acos(dot);
+
+    // Detect straight-to-curve tangent joints (long straight segment flanked by short curved steps)
+    // without misclassifying smooth points adjacent to tiny intersection stubs on large circles
+    const straightToCurve =
+      (len1 > 30 && len2 < len1 * 0.42 && lenPrevPrev < len1 * 0.58) ||
+      (len2 > 30 && len1 < len2 * 0.42 && lenNextNext < len2 * 0.58);
+    const twoLongGentle = len1 > 44 && len2 > 44 && turnAngle >= 0.24;
+    if (turnAngle >= 0.35 || straightToCurve || twoLongGentle) {
+      isCorner[i] = true;
+    }
+  }
+
+  let cornerIndices: number[] = [];
+  for (let i = 0; i < n; i += 1) {
+    if (isCorner[i]) cornerIndices.push(i);
+  }
+
+  // Pure smooth closed loop (e.g. standalone circle/ellipse): anchor at 4 quadrant extremes
+  if (cornerIndices.length === 0) {
+    const step = Math.max(1, Math.floor(n / 4));
+    cornerIndices = [0, step, step * 2, step * 3].filter((v, idx, arr) => v < n && arr.indexOf(v) === idx);
+    if (cornerIndices.length < 3) {
+      cornerIndices = [0, Math.floor(n / 2)];
+    }
+  }
+
+  // If every vertex is a sharp corner (Rect/Polygon/Star boolean), emit pure M/L/Z directly
+  if (cornerIndices.length === n) {
+    return (
+      ring
+        .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(2)} ${p.y.toFixed(2)}`)
+        .join(' ') + ' Z'
+    );
+  }
+
+  const parts: string[] = [];
+  const startIdx = cornerIndices[0];
+  parts.push(`M ${ring[startIdx].x.toFixed(2)} ${ring[startIdx].y.toFixed(2)}`);
+
+  for (let k = 0; k < cornerIndices.length; k += 1) {
+    const idxA = cornerIndices[k];
+    const idxB = cornerIndices[(k + 1) % cornerIndices.length];
+    const spanPts: Pt[] = [];
+    let cur = idxA;
+    let guard = 0;
+    while (guard <= n + 1) {
+      spanPts.push(ring[cur]);
+      if (cur === idxB && spanPts.length > 1) break;
+      cur = (cur + 1) % n;
+      guard += 1;
+    }
+
+    if (spanPts.length <= 2) {
+      const end = spanPts[spanPts.length - 1];
+      parts.push(`L ${end.x.toFixed(2)} ${end.y.toFixed(2)}`);
+      continue;
+    }
+
+    // Smooth curve span between idxA and idxB -> fit minimal cubic Bézier(s)
+    const {tHat1, tHat2} = estimateSpanTangents(spanPts);
+    const cubics = fitPolyChainToCubics(spanPts, tHat1, tHat2, 0.65, 0);
+    if (cubics && cubics.length > 0) {
+      for (const c of cubics) {
+        parts.push(
+          `C ${c.c1.x.toFixed(2)} ${c.c1.y.toFixed(2)} ${c.c2.x.toFixed(2)} ${c.c2.y.toFixed(2)} ${c.end.x.toFixed(2)} ${c.end.y.toFixed(2)}`
+        );
+      }
+    } else {
+      for (let s = 1; s < spanPts.length; s += 1) {
+        parts.push(`L ${spanPts[s].x.toFixed(2)} ${spanPts[s].y.toFixed(2)}`);
       }
     }
-    out.push(curr);
   }
-  return out.length >= 3 ? out : ring;
+
+  parts.push('Z');
+  return parts.join(' ');
 }
 
 /**
  * Merges a selected set of minimal planar faces into minimal closed boundary loops,
- * dissolving all internal shared edges cleanly and preserving all holes.
+ * dissolving all internal shared edges cleanly and reconstructing smooth arcs & minimal corners.
  */
-function mergeFacesToPathData(
+function mergeFacesToPathDataWithLoops(
   vertices: Pt[],
   halfEdges: HalfEdge[],
   keptFaceIds: Set<number>
-): string {
-  if (keptFaceIds.size === 0) return '';
+): {d: string; loops: Pt[][]} {
+  if (keptFaceIds.size === 0) return {d: '', loops: []};
 
   const boundaryByStart = new Map<number, number[]>();
   const keptEdges: number[] = [];
@@ -731,13 +1116,18 @@ function mergeFacesToPathData(
     }
   }
 
-  return loops
-    .map(
-      (ring) =>
-        ring.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(2)} ${p.y.toFixed(2)}`).join(' ') +
-        ' Z'
-    )
-    .join(' ');
+  return {
+    d: loops.map(ringToCleanSvgPath).filter(Boolean).join(' '),
+    loops,
+  };
+}
+
+function mergeFacesToPathData(
+  vertices: Pt[],
+  halfEdges: HalfEdge[],
+  keptFaceIds: Set<number>
+): string {
+  return mergeFacesToPathDataWithLoops(vertices, halfEdges, keptFaceIds).d;
 }
 
 function makePathFromD(d: string, template: FabricObject, isCompound = true): Path {
@@ -904,8 +1294,16 @@ export function extractShapeBuilderRegions(objects: FabricObject[]): {
       if (flag) sourceIndices.push(idx);
     });
     if (sourceIndices.length === 0) continue;
-    const d = mergeFacesToPathData(vertices, halfEdges, new Set([face.id]));
+    const {d, loops} = mergeFacesToPathDataWithLoops(vertices, halfEdges, new Set([face.id]));
     if (!d) continue;
+    const rawContours = [face.outer, ...face.holes];
+    const allPts = loops.length > 0 ? loops.flat() : face.outer;
+    const bounds = {
+      minX: Math.min(...allPts.map((p) => p.x)),
+      minY: Math.min(...allPts.map((p) => p.y)),
+      maxX: Math.max(...allPts.map((p) => p.x)),
+      maxY: Math.max(...allPts.map((p) => p.y)),
+    };
     const topSource = objects[sourceIndices[sourceIndices.length - 1]];
     const fill = typeof topSource.fill === 'string' && topSource.fill ? topSource.fill : '#8174D9';
     const regId = `reg-${face.id}`;
@@ -917,6 +1315,8 @@ export function extractShapeBuilderRegions(objects: FabricObject[]): {
       interiorPoint: face.interiorPoint,
       area: face.area,
       fill,
+      contours: rawContours,
+      bounds,
     };
     regions.push(region);
     faceByRegionId.set(regId, face);

@@ -232,9 +232,9 @@ export const DashboardWorkspace: React.FC = () => {
   const favoriteTools = TOOL_CARDS.filter((t) => settings.favoriteTools.includes(t.id));
 
   return (
-    <div className="mx-auto max-w-7xl space-y-6 py-2">
+    <div className="mx-auto max-w-7xl space-y-5 sm:space-y-6 py-1 sm:py-2">
       {/* Studio Command Banner */}
-      <section className="neu-surface neu-pastel-accent rounded-3xl p-6 md:p-8 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
+      <section className="neu-surface neu-pastel-accent rounded-3xl p-4 sm:p-6 md:p-8 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 sm:gap-6">
         <div className="max-w-2xl">
           <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[var(--accent)]">
             <span>CREOVA Graphic & Vector Studio</span>
@@ -286,83 +286,83 @@ export const DashboardWorkspace: React.FC = () => {
       </section>
 
       {/* 4 Live Studio Metrics */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="neu-surface-sm rounded-3xl p-5 flex items-center justify-between gap-3">
-          <div>
-            <p className="text-xs text-[var(--text-muted)]">Studio Projects</p>
-            <p className="font-display text-2xl font-bold tabular-nums mt-1">{totalProjectsCount}</p>
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="neu-surface-sm rounded-3xl p-3.5 sm:p-5 flex items-center justify-between gap-2.5 sm:gap-3">
+          <div className="min-w-0">
+            <p className="text-[11px] sm:text-xs text-[var(--text-muted)]">Studio Projects</p>
+            <p className="font-display text-xl sm:text-2xl font-bold tabular-nums mt-1">{totalProjectsCount}</p>
             <button
               type="button"
               onClick={() => setWorkspace('project-library')}
-              className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent)] hover:underline cursor-pointer"
+              className="mt-1 inline-flex items-center gap-1 text-[11px] sm:text-xs font-semibold text-[var(--accent)] hover:underline cursor-pointer"
             >
               <span>Manage library</span>
-              <ArrowRight className="h-3 w-3" />
+              <ArrowRight className="h-3 w-3 shrink-0" />
             </button>
           </div>
-          <div className="neu-inset rounded-2xl p-3 text-[var(--accent)] shrink-0">
-            <FolderOpen className="h-5 w-5" />
+          <div className="hidden sm:flex neu-inset rounded-2xl p-2.5 sm:p-3 text-[var(--accent)] shrink-0">
+            <FolderOpen className="h-4 w-4 sm:h-5 sm:w-5" />
           </div>
         </div>
 
-        <div className="neu-surface-sm rounded-3xl p-5 flex items-center justify-between gap-3">
-          <div>
-            <p className="text-xs text-[var(--text-muted)]">Presentation Decks</p>
-            <p className="font-display text-2xl font-bold tabular-nums mt-1">
+        <div className="neu-surface-sm rounded-3xl p-3.5 sm:p-5 flex items-center justify-between gap-2.5 sm:gap-3">
+          <div className="min-w-0">
+            <p className="text-[11px] sm:text-xs text-[var(--text-muted)]">Presentation Decks</p>
+            <p className="font-display text-xl sm:text-2xl font-bold tabular-nums mt-1">
               {decksCount}
             </p>
             <button
               type="button"
               onClick={() => setWorkspace('presentation-studio')}
-              className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent)] hover:underline cursor-pointer"
+              className="mt-1 inline-flex items-center gap-1 text-[11px] sm:text-xs font-semibold text-[var(--accent)] hover:underline cursor-pointer"
             >
               <span>Open Slides Studio</span>
-              <ArrowRight className="h-3 w-3" />
+              <ArrowRight className="h-3 w-3 shrink-0" />
             </button>
           </div>
-          <div className="neu-inset rounded-2xl p-3 text-[var(--accent)] shrink-0">
-            <Presentation className="h-5 w-5" />
+          <div className="hidden sm:flex neu-inset rounded-2xl p-2.5 sm:p-3 text-[var(--accent)] shrink-0">
+            <Presentation className="h-4 w-4 sm:h-5 sm:w-5" />
           </div>
         </div>
 
-        <div className="neu-surface-sm rounded-3xl p-5 flex items-center justify-between gap-3">
-          <div>
-            <p className="text-xs text-[var(--text-muted)]">Brand Kits & Tokens</p>
-            <p className="font-display text-2xl font-bold tabular-nums mt-1">
+        <div className="neu-surface-sm rounded-3xl p-3.5 sm:p-5 flex items-center justify-between gap-2.5 sm:gap-3">
+          <div className="min-w-0">
+            <p className="text-[11px] sm:text-xs text-[var(--text-muted)]">Brand Kits & Tokens</p>
+            <p className="font-display text-xl sm:text-2xl font-bold tabular-nums mt-1">
               {brandKits.length} · {tokensCount}
             </p>
             <button
               type="button"
               onClick={() => setWorkspace('brand-kit')}
-              className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent)] hover:underline cursor-pointer"
+              className="mt-1 inline-flex items-center gap-1 text-[11px] sm:text-xs font-semibold text-[var(--accent)] hover:underline cursor-pointer"
             >
               <span>Edit brand tokens</span>
-              <ArrowRight className="h-3 w-3" />
+              <ArrowRight className="h-3 w-3 shrink-0" />
             </button>
           </div>
-          <div className="neu-inset rounded-2xl p-3 text-[var(--accent)] shrink-0">
-            <Sparkles className="h-5 w-5" />
+          <div className="hidden sm:flex neu-inset rounded-2xl p-2.5 sm:p-3 text-[var(--accent)] shrink-0">
+            <Sparkles className="h-4 w-4 sm:h-5 sm:w-5" />
           </div>
         </div>
 
-        <div className="neu-surface-sm rounded-3xl p-5 flex items-center justify-between gap-3">
+        <div className="neu-surface-sm rounded-3xl p-3.5 sm:p-5 flex items-center justify-between gap-2.5 sm:gap-3">
           <div className="min-w-0">
-            <p className="text-xs text-[var(--text-muted)]">Device Storage</p>
-            <p className="font-mono-tabular text-lg font-bold mt-1 truncate">
+            <p className="text-[11px] sm:text-xs text-[var(--text-muted)]">Device Storage</p>
+            <p className="font-mono-tabular text-base sm:text-lg font-bold mt-1 truncate">
               {formatBytes(quota.usageBytes)}
             </p>
-            <p className="text-xs text-[var(--text-secondary)] mt-1 truncate">
+            <p className="text-[11px] sm:text-xs text-[var(--text-secondary)] mt-1 truncate">
               {exportsList.length} recent exports · {quota.opfsAvailable ? 'OPFS' : 'IndexedDB'}
             </p>
           </div>
-          <div className="neu-inset rounded-2xl p-3 text-[var(--accent)] shrink-0">
-            <HardDrive className="h-5 w-5" />
+          <div className="hidden sm:flex neu-inset rounded-2xl p-2.5 sm:p-3 text-[var(--accent)] shrink-0">
+            <HardDrive className="h-4 w-4 sm:h-5 sm:w-5" />
           </div>
         </div>
       </section>
 
       {/* Canva-Style Design Launcher: Formats + Featured Multi-Layer Templates */}
-      <section className="neu-surface rounded-3xl p-5 sm:p-6 space-y-5">
+      <section className="neu-surface rounded-3xl p-4 sm:p-6 space-y-4 sm:space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="font-display text-lg font-bold">What will you design today?</h3>
@@ -389,7 +389,7 @@ export const DashboardWorkspace: React.FC = () => {
         </div>
 
         {/* Blank Format Sizes */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3.5">
           {filteredFormats.map((tpl) => (
             <button
               key={tpl.id}

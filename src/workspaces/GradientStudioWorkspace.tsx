@@ -137,9 +137,9 @@ export const GradientStudioWorkspace: React.FC = () => {
     <div className="mx-auto max-w-7xl space-y-6 py-2">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Live Preview + Stop Track */}
-        <section className="lg:col-span-7 neu-surface rounded-3xl p-5 space-y-5">
+        <section className="lg:col-span-7 neu-surface rounded-3xl p-4 sm:p-5 space-y-4 sm:space-y-5">
           <div
-            className="neu-inset h-72 sm:h-80 w-full rounded-2xl border border-white/70 transition-all"
+            className="neu-inset h-52 sm:h-80 w-full rounded-2xl border border-white/70 transition-all"
             style={{background: cssValue}}
           />
 
@@ -195,11 +195,11 @@ export const GradientStudioWorkspace: React.FC = () => {
           </div>
 
           {/* CSS Output */}
-          <div className="neu-inset rounded-2xl p-3.5 flex items-center justify-between gap-3">
-            <code className="font-mono-tabular text-xs text-[var(--text-primary)] overflow-x-auto whitespace-nowrap">
+          <div className="neu-inset rounded-2xl p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
+            <code className="font-mono-tabular text-xs text-[var(--text-primary)] w-full overflow-x-auto whitespace-nowrap">
               {fullCssSnippet}
             </code>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
               <button
                 type="button"
                 onClick={() => void handleCopyCss()}

@@ -240,7 +240,7 @@ export const ColorLabWorkspace: React.FC = () => {
           </div>
 
           {/* Numeric Inputs */}
-          <div className="grid grid-cols-2 gap-3 pt-1">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
             <div>
               <div className="flex items-center justify-between mb-1">
                 <span className="text-xs font-semibold text-[var(--text-secondary)]">HEX</span>
@@ -379,8 +379,8 @@ export const ColorLabWorkspace: React.FC = () => {
         </section>
 
         {/* Harmony Generator + Contrast + CVD */}
-        <section className="lg:col-span-7 space-y-6">
-          <div className="neu-surface rounded-3xl p-5 space-y-4">
+        <section className="lg:col-span-7 space-y-5 sm:space-y-6">
+          <div className="neu-surface rounded-3xl p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-lg font-bold">Palette & Harmony Generator</h2>
@@ -424,7 +424,7 @@ export const ColorLabWorkspace: React.FC = () => {
             </div>
 
             {/* Editable Swatches */}
-            <div className="grid grid-cols-5 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 sm:gap-3">
               {activePalette.map((swatch, idx) => {
                 const simulated = simulateColorBlindness(swatch, cvdType);
                 return (
@@ -464,7 +464,7 @@ export const ColorLabWorkspace: React.FC = () => {
                 value={paletteName}
                 onChange={(e) => setPaletteName(e.target.value)}
                 placeholder="Palette name"
-                className="neu-inset-sm flex-1 min-w-44 rounded-xl px-3.5 py-2 text-xs outline-none"
+                className="neu-inset-sm flex-1 min-w-0 w-full sm:w-auto sm:min-w-44 rounded-xl px-3.5 py-2 text-xs outline-none"
               />
               <button
                 type="button"

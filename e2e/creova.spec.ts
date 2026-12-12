@@ -1170,10 +1170,205 @@ test.describe('CREOVA End-to-End Studio Suite', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('supports Shift accurate 1:1 drawing, Shift+Alt aligned copy, minimal-corner curved Booleans, and focused Shape Builder', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.goto('/');
+    await page.getByRole('button', {name: /Design Canvas/i}).first().click();
+    await expect(page.getByRole('heading', {name: 'Design Canvas'})).toBeVisible();
+
+    // 1. Shift + Drag Rectangle draws exact 1:1 square regardless of uneven cursor drag
+    await page.getByRole('button', {name: 'Shapes, Lines & Arrows'}).click();
+    await page.getByTitle('Add Rectangle').click();
+    const drawOverlay = page.locator('svg.cursor-crosshair').first();
+    const dBox = (await drawOverlay.boundingBox())!;
+
+    await page.keyboard.down('Shift');
+    await page.mouse.move(dBox.x + 120, dBox.y + 120);
+    await page.mouse.down();
+    await page.mouse.move(dBox.x + 260, dBox.y + 175, {steps: 4});
+    await page.mouse.up();
+    await page.keyboard.up('Shift');
+    await page.keyboard.press('v');
+
+    const wInput = page.getByLabel('Object width', {exact: true});
+    const hInput = page.getByLabel('Object height', {exact: true});
+    const drawnW = Number(await wInput.inputValue());
+    const drawnH = Number(await hInput.inputValue());
+    expect(drawnW).toBeGreaterThan(80);
+    expect(Math.abs(drawnW - drawnH)).toBeLessThanOrEqual(1);
+
+    const origY = Number(await page.getByLabel('Y position', {exact: true}).inputValue());
+
+    // 2. Shift + Alt + Drag creates an axis-aligned duplicate cleanly
+    const objCenterX = dBox.x + 185;
+    const objCenterY = dBox.y + 185;
+    await page.keyboard.down('Shift');
+    await page.keyboard.down('Alt');
+    await page.mouse.move(objCenterX, objCenterY);
+    await page.mouse.down();
+    await page.mouse.move(objCenterX + 180, objCenterY + 18, {steps: 5});
+    await page.mouse.up();
+    await page.keyboard.up('Alt');
+    await page.keyboard.up('Shift');
+
+    await page.getByRole('button', {name: 'Layers'}).click();
+    await expect(page.getByText('Layers (2)')).toBeVisible();
+    await page.getByRole('button', {name: 'Props', exact: true}).click();
+    const copiedY = Number(await page.getByLabel('Y position', {exact: true}).inputValue());
+    expect(Math.abs(copiedY - origY)).toBeLessThanOrEqual(2);
+
+    // Clear canvas before testing smooth minimal-corner Boolean Subtract & Focused Shape Builder
+    await page.keyboard.press('Control+a');
+    await page.keyboard.press('Delete');
+    await page.getByRole('button', {name: 'Layers'}).click();
+    await expect(page.getByText('Layers (0)')).toBeVisible();
+
+    // 3. Draw 2 overlapping Circles -> Subtract -> verify compact smooth nodes (<= 14 instead of 50+ jagged corners)
+    await page.getByRole('button', {name: 'Shapes, Lines & Arrows'}).click();
+    await page.getByTitle('Add Circle').click();
+    const ovBox = (await page.locator('svg.cursor-crosshair').first().boundingBox())!;
+
+    await page.keyboard.down('Shift');
+    await page.mouse.move(ovBox.x + 160, ovBox.y + 140);
+    await page.mouse.down();
+    await page.mouse.move(ovBox.x + 280, ovBox.y + 260, {steps: 4});
+    await page.mouse.up();
+
+    await page.mouse.move(ovBox.x + 220, ovBox.y + 140);
+    await page.mouse.down();
+    await page.mouse.move(ovBox.x + 340, ovBox.y + 260, {steps: 4});
+    await page.mouse.up();
+    await page.keyboard.up('Shift');
+
+    await page.keyboard.press('v');
+    await page.keyboard.press('Control+a');
+    await page.getByRole('button', {name: 'Props', exact: true}).click();
+    await page.getByTestId('boolean-ops-panel').getByRole('button', {name: 'subtract'}).click();
+
+    await page.getByRole('button', {name: 'Direct Node Selection Tool'}).click();
+    const nodeCount = await page.locator('[data-testid^="node-anchor-"]').count();
+    expect(nodeCount).toBeGreaterThanOrEqual(2);
+    expect(nodeCount).toBeLessThanOrEqual(14);
+    await page.keyboard.press('v');
+
+    // 4. Focused Shape Builder: create 2 overlapping rectangles + 1 extra rectangle, select 2, enter Shape Builder
+    await page.keyboard.press('Control+a');
+    await page.keyboard.press('Delete');
+
+    await page.getByRole('button', {name: 'Shapes, Lines & Arrows'}).click();
+    await page.getByTitle('Add Rectangle').click();
+    const sbDrawBox = (await page.locator('svg.cursor-crosshair').first().boundingBox())!;
+
+    await page.mouse.move(sbDrawBox.x + 120, sbDrawBox.y + 120);
+    await page.mouse.down();
+    await page.mouse.move(sbDrawBox.x + 260, sbDrawBox.y + 240, {steps: 4});
+    await page.mouse.up();
+
+    await page.mouse.move(sbDrawBox.x + 200, sbDrawBox.y + 150);
+    await page.mouse.down();
+    await page.mouse.move(sbDrawBox.x + 340, sbDrawBox.y + 270, {steps: 4});
+    await page.mouse.up();
+
+    await page.keyboard.press('v');
+    await page.keyboard.press('Control+a');
+    await page.getByTitle(/Shape Builder Tool/i).click();
+
+    const sbOverlay = page.getByTestId('shape-builder-overlay');
+    await expect(sbOverlay).toBeVisible();
+    await expect(page.getByTestId('sb-scope-toggle')).toContainText('Focused (2)');
+    expect(await sbOverlay.locator('[data-sb-region]').count()).toBe(3);
+
+    await page.getByTestId('sb-divide-all').click();
+    await page.keyboard.press('v');
+    await page.getByRole('button', {name: 'Layers'}).click();
+    await expect(page.getByText('Layers (3)')).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
+
+  test('provides ergonomic mobile portrait UX, removes floating canvas metadata pill, and prevents horizontal overflow across workspaces', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.setViewportSize({width: 390, height: 844});
+    await page.goto('/');
+
+    // 1. Dashboard fits 390px cleanly with zero horizontal overflow & shows bottom quick nav
+    const checkNoOverflow = async () => {
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth
+      );
+      expect(overflow).toBeLessThanOrEqual(1);
+    };
+
+    await checkNoOverflow();
+    await expect(page.getByRole('navigation', {name: 'Mobile quick navigation'})).toBeVisible();
+
+    // 2. Navigate to Design Canvas -> bottom quick nav hides to give full editor height
+    await page.getByRole('button', {name: /Design Canvas/i}).first().click();
+    await expect(page.getByRole('heading', {name: 'Design Canvas'})).toBeVisible();
+    await checkNoOverflow();
+    await expect(page.getByRole('navigation', {name: 'Mobile quick navigation'})).toHaveCount(0);
+
+    // Verify disturbing floating canvas metadata pill (`Page 1 · 1080 × 1528px`) is completely removed
+    const canvasViewport = page.getByTestId('infinite-canvas-viewport');
+    await expect(canvasViewport.locator('text=/1080 × 1528px|1280 × 720px/')).toHaveCount(0);
+
+    // Minimap starts collapsed on mobile (<640px)
+    await expect(page.getByTestId('canvas-minimap')).toHaveCount(0);
+    await expect(page.getByRole('button', {name: /Minimap/i})).toBeVisible();
+
+    // Props, Layers, Save, Export are immediately visible without off-screen clipping
+    const propsBtn = page.getByTestId('tablet-props-toggle');
+    const layersBtn = page.getByTestId('tablet-layers-toggle');
+    await expect(propsBtn).toBeVisible();
+    await expect(layersBtn).toBeVisible();
+    await expect(page.getByRole('button', {name: 'Save', exact: true})).toBeVisible();
+    await expect(page.getByRole('button', {name: 'Export', exact: true})).toBeVisible();
+
+    const pBox = (await propsBtn.boundingBox())!;
+    expect(pBox.x + pBox.width).toBeLessThanOrEqual(390);
+
+    // Props opens as a bottom sheet on <640px mobile
+    await propsBtn.click();
+    const inspectorDrawer = page.getByTestId('canvas-inspector-drawer');
+    await expect(inspectorDrawer).toBeVisible();
+    const drawerBox = (await inspectorDrawer.boundingBox())!;
+    expect(drawerBox.y).toBeGreaterThan(220);
+    expect(drawerBox.width).toBeGreaterThanOrEqual(360);
+    await page.getByRole('button', {name: 'Close inspector drawer'}).click();
+    await expect(inspectorDrawer).toHaveCount(0);
+
+    // 3. Presentation Studio on mobile
+    await page.getByRole('button', {name: 'Open menu'}).click();
+    await page.getByRole('button', {name: /Presentation Studio/i}).first().click();
+    await expect(page.getByRole('heading', {name: 'Presentation Studio'})).toBeVisible();
+    await checkNoOverflow();
+    await page.getByTestId('tablet-format-toggle').click();
+    const slideDrawer = page.getByTestId('slide-inspector-drawer');
+    await expect(slideDrawer).toBeVisible();
+    const sBox = (await slideDrawer.boundingBox())!;
+    expect(sBox.y).toBeGreaterThan(220);
+
+    // 4. Utility workspaces render cleanly with zero horizontal overflow at 390px
+    for (const label of ['Color Lab', 'Gradient Studio', 'Typography Lab', 'Mockup Studio', 'Brand Kit & Tokens', 'Templates & Bulk']) {
+      await page.getByRole('button', {name: 'Open menu'}).click();
+      await page.getByRole('button', {name: new RegExp(label, 'i')}).first().click();
+      await checkNoOverflow();
+    }
+
+    // 5. Mobile landscape check
+    await page.setViewportSize({width: 844, height: 390});
+    await checkNoOverflow();
+
+    expect(errors).toEqual([]);
+  });
 });
-
-
-
-
-
 

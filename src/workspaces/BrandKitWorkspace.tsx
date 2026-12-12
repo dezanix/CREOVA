@@ -192,22 +192,22 @@ export const BrandKitWorkspace: React.FC = () => {
   return (
     <div className="mx-auto max-w-7xl space-y-6 py-2">
       {/* Header */}
-      <section className="neu-surface rounded-3xl p-6 flex flex-wrap items-center justify-between gap-4">
+      <section className="neu-surface rounded-3xl p-4 sm:p-6 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="font-display text-2xl font-bold tracking-tight">
+          <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight">
             Brand Kit & Design Tokens
           </h2>
-          <p className="text-sm text-[var(--text-secondary)] mt-1">
+          <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-1">
             Centralize brand palettes, bundled typography, logos, and reusable design tokens across projects.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
           <input
             type="text"
             value={newKitName}
             onChange={(e) => setNewKitName(e.target.value)}
             placeholder="New Brand Kit name..."
-            className="neu-inset-sm rounded-xl px-3.5 py-2 text-xs outline-none w-48"
+            className="neu-inset-sm rounded-xl px-3.5 py-2 text-xs outline-none flex-1 min-w-0 sm:flex-none sm:w-48"
           />
           <button
             type="button"
@@ -388,13 +388,13 @@ export const BrandKitWorkspace: React.FC = () => {
               </div>
 
               {/* One-Click Apply to Design Project */}
-              <div className="neu-inset-sm rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <div className="neu-inset-sm rounded-2xl p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0 w-full sm:w-auto sm:flex-1">
                   <Sparkles className="h-4 w-4 text-[var(--accent)] shrink-0" />
                   <select
                     value={targetProjectId}
                     onChange={(e) => setTargetProjectId(e.target.value)}
-                    className="neu-surface-sm rounded-xl px-3 py-1.5 text-xs outline-none flex-1 min-w-40"
+                    className="neu-surface-sm rounded-xl px-3 py-1.5 text-xs outline-none flex-1 min-w-0 sm:min-w-40"
                   >
                     {projects.map((p) => (
                       <option key={p.id} value={p.id}>

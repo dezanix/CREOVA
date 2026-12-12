@@ -21,6 +21,7 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import type {PresentationSlide, SlideElement} from '../types/creova';
+import {constrainAxisMove, constrainDrawEndpoint} from '../utils/vectorEngine';
 import {SlideObjectRenderer} from './SlideObjectRenderer';
 import {useViewportTouchGestures} from '../hooks/useViewportTouchGestures';
 
@@ -121,7 +122,15 @@ export const SlideCanvasStage: React.FC<SlideCanvasStageProps> = ({
   const [smartGuideLines, setSmartGuideLines] = useState<{x: number[]; y: number[]}>({x: [], y: []});
   const [spacingGaps, setSpacingGaps] = useState<SpacingGapVisual[]>([]);
   const [marquee, setMarquee] = useState<{x1: number; y1: number; x2: number; y2: number} | null>(null);
-  const [drawBox, setDrawBox] = useState<{x1: number; y1: number; x2: number; y2: number} | null>(null);
+  const [drawBox, setDrawBox] = useState<{
+    x1: number;
+    y1: number;
+    rawX: number;
+    rawY: number;
+    x2: number;
+    y2: number;
+    shiftKey: boolean;
+  } | null>(null);
   const [zoomBox, setZoomBox] = useState<{x1: number; y1: number; x2: number; y2: number} | null>(null);
   const [altPressed, setAltPressed] = useState(false);
   const [transformHud, setTransformHud] = useState<{x: number; y: number; text: string} | null>(null);
@@ -168,15 +177,35 @@ export const SlideCanvasStage: React.FC<SlideCanvasStageProps> = ({
     },
   });
 
+  const shiftPressedRef = useRef(false);
+  const activeToolRef = useRef(activeTool);
+  activeToolRef.current = activeTool;
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Alt') setAltPressed(true);
+      if (e.key === 'Shift') {
+        shiftPressedRef.current = true;
+        setDrawBox((prev) => {
+          if (!prev) return null;
+          const isLin = activeToolRef.current === 'draw-line' || activeToolRef.current === 'draw-arrow';
+          const pt = constrainDrawEndpoint(prev.x1, prev.y1, prev.rawX, prev.rawY, true, isLin);
+          return {...prev, x2: pt.x, y2: pt.y, shiftKey: true};
+        });
+      }
       if (e.key === 'Escape') setCtxMenu(null);
     };
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.key === 'Alt') setAltPressed(false);
+      if (e.key === 'Shift') {
+        shiftPressedRef.current = false;
+        setDrawBox((prev) => (prev ? {...prev, x2: prev.rawX, y2: prev.rawY, shiftKey: false} : null));
+      }
     };
-    const onBlur = () => setAltPressed(false);
+    const onBlur = () => {
+      setAltPressed(false);
+      shiftPressedRef.current = false;
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
@@ -323,19 +352,30 @@ export const SlideCanvasStage: React.FC<SlideCanvasStageProps> = ({
     const startPt = toSlideCoords(e.clientX, e.clientY);
     const snapshots = elements
       .filter((item) => activeSelection.includes(item.id) && !item.locked)
-      .map((item) => ({id: item.id, x: item.x, y: item.y, w: item.w, h: item.h}));
+      .map((item) => ({...item}));
     if (snapshots.length === 0) return;
 
     const siblings = elements.filter((other) => !activeSelection.includes(other.id) && !other.hidden);
     const vCustom = guides.filter((g) => g.orientation === 'v').map((g) => g.position);
     const hCustom = guides.filter((g) => g.orientation === 'h').map((g) => g.position);
+    const altRequested = e.altKey;
     let committed = false;
+    let duplicated = false;
 
     const onMove = (ev: PointerEvent) => {
       const cur = toSlideCoords(ev.clientX, ev.clientY);
       let dx = cur.x - startPt.x;
       let dy = cur.y - startPt.y;
-      if (!committed && Math.abs(dx) <= 2 && Math.abs(dy) <= 2) return;
+      if (!committed && Math.hypot(dx, dy) <= 2) return;
+
+      const isShift = Boolean(ev.shiftKey || shiftPressedRef.current);
+      let lockedAxis: 'x' | 'y' | 'diag' | null = null;
+      if (isShift) {
+        const locked = constrainAxisMove(dx, dy);
+        dx = locked.dx;
+        dy = locked.dy;
+        lockedAxis = locked.axis;
+      }
 
       const gx: number[] = [];
       const gy: number[] = [];
@@ -346,7 +386,7 @@ export const SlideCanvasStage: React.FC<SlideCanvasStageProps> = ({
         let nx = primary.x + dx;
         let ny = primary.y + dy;
 
-        if (showSmartGuides) {
+        if (showSmartGuides && lockedAxis !== 'diag') {
           const cx = nx + primary.w / 2;
           const cy = ny + primary.h / 2;
           const rx = nx + primary.w;
@@ -366,83 +406,125 @@ export const SlideCanvasStage: React.FC<SlideCanvasStageProps> = ({
             ...siblings.flatMap((s) => [s.y, s.y + s.h / 2, s.y + s.h]),
           ];
 
-          for (const vt of vTargets) {
-            if (Math.abs(cx - vt) < 6) {
-              nx = vt - primary.w / 2;
-              gx.push(vt);
-              break;
-            }
-            if (Math.abs(nx - vt) < 6) {
-              nx = vt;
-              gx.push(vt);
-              break;
-            }
-            if (Math.abs(rx - vt) < 6) {
-              nx = vt - primary.w;
-              gx.push(vt);
-              break;
+          if (lockedAxis !== 'y') {
+            for (const vt of vTargets) {
+              if (Math.abs(cx - vt) < 6) {
+                nx = vt - primary.w / 2;
+                gx.push(vt);
+                break;
+              }
+              if (Math.abs(nx - vt) < 6) {
+                nx = vt;
+                gx.push(vt);
+                break;
+              }
+              if (Math.abs(rx - vt) < 6) {
+                nx = vt - primary.w;
+                gx.push(vt);
+                break;
+              }
             }
           }
-          for (const ht of hTargets) {
-            if (Math.abs(cy - ht) < 6) {
-              ny = ht - primary.h / 2;
-              gy.push(ht);
-              break;
-            }
-            if (Math.abs(ny - ht) < 6) {
-              ny = ht;
-              gy.push(ht);
-              break;
-            }
-            if (Math.abs(by - ht) < 6) {
-              ny = ht - primary.h;
-              gy.push(ht);
-              break;
+          if (lockedAxis !== 'x') {
+            for (const ht of hTargets) {
+              if (Math.abs(cy - ht) < 6) {
+                ny = ht - primary.h / 2;
+                gy.push(ht);
+                break;
+              }
+              if (Math.abs(ny - ht) < 6) {
+                ny = ht;
+                gy.push(ht);
+                break;
+              }
+              if (Math.abs(by - ht) < 6) {
+                ny = ht - primary.h;
+                gy.push(ht);
+                break;
+              }
             }
           }
 
+          if (lockedAxis === 'x') {
+            gy.push(primary.y + primary.h / 2);
+          } else if (lockedAxis === 'y') {
+            gx.push(primary.x + primary.w / 2);
+          }
+
           // Smart spacing gap indicators with overlapping-band siblings
-          const horizNeighbors = siblings.filter(
-            (s) => !(ny + primary.h < s.y || ny > s.y + s.h)
-          );
-          const leftSib = horizNeighbors
-            .filter((s) => s.x + s.w <= nx)
-            .sort((a, b) => b.x + b.w - (a.x + a.w))[0];
-          const rightSib = horizNeighbors
-            .filter((s) => s.x >= nx + primary.w)
-            .sort((a, b) => a.x - b.x)[0];
-          if (leftSib && rightSib) {
-            const gapL = Math.round(nx - (leftSib.x + leftSib.w));
-            const gapR = Math.round(rightSib.x - (nx + primary.w));
-            if (Math.abs(gapL - gapR) <= 4 && gapL > 4) {
-              const midY = ny + primary.h / 2;
-              gaps.push(
-                {axis: 'h', x: leftSib.x + leftSib.w, y: midY, length: gapL, label: `${gapL}px`},
-                {axis: 'h', x: nx + primary.w, y: midY, length: gapR, label: `${gapR}px`}
-              );
+          if (!lockedAxis) {
+            const horizNeighbors = siblings.filter(
+              (s) => !(ny + primary.h < s.y || ny > s.y + s.h)
+            );
+            const leftSib = horizNeighbors
+              .filter((s) => s.x + s.w <= nx)
+              .sort((a, b) => b.x + b.w - (a.x + a.w))[0];
+            const rightSib = horizNeighbors
+              .filter((s) => s.x >= nx + primary.w)
+              .sort((a, b) => a.x - b.x)[0];
+            if (leftSib && rightSib) {
+              const gapL = Math.round(nx - (leftSib.x + leftSib.w));
+              const gapR = Math.round(rightSib.x - (nx + primary.w));
+              if (Math.abs(gapL - gapR) <= 4 && gapL > 4) {
+                const midY = ny + primary.h / 2;
+                gaps.push(
+                  {axis: 'h', x: leftSib.x + leftSib.w, y: midY, length: gapL, label: `${gapL}px`},
+                  {axis: 'h', x: nx + primary.w, y: midY, length: gapR, label: `${gapR}px`}
+                );
+              }
             }
           }
         }
 
-        dx = (snapToGrid && gx.length === 0 ? snapCoord(nx) : nx) - primary.x;
-        dy = (snapToGrid && gy.length === 0 ? snapCoord(ny) : ny) - primary.y;
+        if (lockedAxis !== 'y') {
+          dx = (snapToGrid && gx.length === 0 && lockedAxis !== 'diag' ? snapCoord(nx) : nx) - primary.x;
+        }
+        if (lockedAxis !== 'x') {
+          dy = (snapToGrid && gy.length === 0 && lockedAxis !== 'diag' ? snapCoord(ny) : ny) - primary.y;
+        }
+        const axisSuffix =
+          lockedAxis === 'x'
+            ? ' · H Lock'
+            : lockedAxis === 'y'
+            ? ' · V Lock'
+            : lockedAxis === 'diag'
+            ? ' · 45°'
+            : '';
         setTransformHud({
           x: Math.round(primary.x + dx),
           y: Math.round(primary.y + dy),
-          text: `${Math.round(primary.x + dx)}, ${Math.round(primary.y + dy)}`,
+          text: `${Math.round(primary.x + dx)}, ${Math.round(primary.y + dy)}${axisSuffix}${duplicated || altRequested || ev.altKey ? ' · Copy' : ''}`,
         });
       }
 
       setSmartGuideLines({x: gx, y: gy});
       setSpacingGaps(gaps);
+      const shouldSpawnClones = !duplicated && (altRequested || ev.altKey);
+      if (shouldSpawnClones) {
+        duplicated = true;
+      }
       const shouldCommit = !committed;
       committed = true;
       onUpdateElements(
-        (curEls) =>
-          curEls.map((item) => {
+        (curEls) => {
+          const moved = curEls.map((item) => {
             const snap = snapshots.find((s) => s.id === item.id);
             return snap ? {...item, x: Math.round(snap.x + dx), y: Math.round(snap.y + dy)} : item;
-          }),
+          });
+          if (!shouldSpawnClones) return moved;
+          const maxZ = moved.reduce((m, elItem) => Math.max(m, elItem.zIndex || 0), 0);
+          const stationaryClones: SlideElement[] = snapshots.map((snap, idx) => ({
+            ...(JSON.parse(JSON.stringify(snap)) as SlideElement),
+            id: `el-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+            name: `${snap.name || snap.kind} copy`,
+          }));
+          const bumpedMoved = moved.map((item) =>
+            snapshots.some((s) => s.id === item.id)
+              ? {...item, zIndex: maxZ + 1 + snapshots.findIndex((s) => s.id === item.id)}
+              : item
+          );
+          return [...stationaryClones, ...bumpedMoved];
+        },
         shouldCommit
       );
     };
@@ -670,18 +752,52 @@ export const SlideCanvasStage: React.FC<SlideCanvasStageProps> = ({
 
     if (activeTool.startsWith('draw-')) {
       const start = toSlideCoords(e.clientX, e.clientY);
-      setDrawBox({x1: start.x, y1: start.y, x2: start.x, y2: start.y});
+      const isLinear = activeTool === 'draw-line' || activeTool === 'draw-arrow';
+      const isShiftInit = Boolean(e.shiftKey || shiftPressedRef.current);
+      setDrawBox({
+        x1: start.x,
+        y1: start.y,
+        rawX: start.x,
+        rawY: start.y,
+        x2: start.x,
+        y2: start.y,
+        shiftKey: isShiftInit,
+      });
 
       const onMove = (ev: PointerEvent) => {
         const pt = toSlideCoords(ev.clientX, ev.clientY);
-        setDrawBox({x1: start.x, y1: start.y, x2: pt.x, y2: pt.y});
+        const isShift = Boolean(ev.shiftKey || shiftPressedRef.current);
+        const cPt = constrainDrawEndpoint(start.x, start.y, pt.x, pt.y, isShift, isLinear);
+        setDrawBox({
+          x1: start.x,
+          y1: start.y,
+          rawX: pt.x,
+          rawY: pt.y,
+          x2: cPt.x,
+          y2: cPt.y,
+          shiftKey: isShift,
+        });
+        const dx = Math.abs(cPt.x - start.x);
+        const dy = Math.abs(cPt.y - start.y);
+        if (dx > 2 || dy > 2) {
+          setTransformHud({
+            x: Math.round(Math.min(start.x, cPt.x)),
+            y: Math.round(Math.min(start.y, cPt.y)),
+            text: isLinear
+              ? `${Math.round(Math.hypot(cPt.x - start.x, cPt.y - start.y))}px${isShift ? ' · 45°' : ''}`
+              : `${Math.round(dx)} × ${Math.round(dy)}${isShift ? ' · 1:1' : ''}`,
+          });
+        }
       };
 
       const onUp = (ev: PointerEvent) => {
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
-        const end = toSlideCoords(ev.clientX, ev.clientY);
+        const pt = toSlideCoords(ev.clientX, ev.clientY);
+        const isShift = Boolean(ev.shiftKey || shiftPressedRef.current);
+        const end = constrainDrawEndpoint(start.x, start.y, pt.x, pt.y, isShift, isLinear);
         setDrawBox(null);
+        setTransformHud(null);
         const rawW = Math.abs(end.x - start.x);
         const rawH = Math.abs(end.y - start.y);
         const toolKind = activeTool as Exclude<SlideCanvasTool, 'select' | 'pan' | 'zoom'>;
@@ -1255,10 +1371,10 @@ export const SlideCanvasStage: React.FC<SlideCanvasStageProps> = ({
       {ctxMenu && (
         <div
           data-testid="slide-context-menu"
-          className="fixed z-50 neu-surface rounded-2xl p-2 w-64 shadow-xl text-xs space-y-0.5"
+          className="fixed z-50 neu-surface rounded-2xl p-2 w-64 max-w-[calc(100vw-24px)] max-h-[72dvh] overflow-y-auto shadow-xl text-xs space-y-0.5"
           style={{
-            left: Math.min(ctxMenu.x, window.innerWidth - 280),
-            top: Math.min(ctxMenu.y, window.innerHeight - 360),
+            left: Math.max(12, Math.min(ctxMenu.x, window.innerWidth - 268)),
+            top: Math.max(12, Math.min(ctxMenu.y, window.innerHeight - 360)),
           }}
           onPointerDown={(e) => e.stopPropagation()}
         >

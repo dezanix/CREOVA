@@ -828,3 +828,66 @@ export async function createBlendSteps(
   }
   return created;
 }
+
+/**
+ * Constrains shape/line drawing endpoints when Shift is held:
+ * - Linear tools (`draw-line`, `draw-arrow`): snaps angle cleanly to 45° increments.
+ * - Box/radial shapes: locks an exact 1:1 aspect ratio square from the anchor origin.
+ */
+export function constrainDrawEndpoint(
+  startX: number,
+  startY: number,
+  curX: number,
+  curY: number,
+  shiftKey: boolean,
+  isLinear = false
+): {x: number; y: number; constrained: boolean} {
+  if (!shiftKey) {
+    return {x: curX, y: curY, constrained: false};
+  }
+  const dx = curX - startX;
+  const dy = curY - startY;
+  if (isLinear) {
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-3) return {x: curX, y: curY, constrained: true};
+    const angle = Math.atan2(dy, dx);
+    const snappedAngle = Math.round(angle / (Math.PI / 4)) * (Math.PI / 4);
+    return {
+      x: startX + len * Math.cos(snappedAngle),
+      y: startY + len * Math.sin(snappedAngle),
+      constrained: true,
+    };
+  }
+  const side = Math.max(Math.abs(dx), Math.abs(dy));
+  return {
+    x: startX + (dx >= 0 ? side : -side),
+    y: startY + (dy >= 0 ? side : -side),
+    constrained: true,
+  };
+}
+
+/**
+ * Constrains object drag movement (including Shift + Alt + Drag copies) strictly along
+ * Horizontal (0°), Vertical (90°), or 45° Diagonal axes relative to the drag origin.
+ */
+export function constrainAxisMove(
+  dx: number,
+  dy: number
+): {dx: number; dy: number; axis: 'x' | 'y' | 'diag'} {
+  const ax = Math.abs(dx);
+  const ay = Math.abs(dy);
+  // tan(67.5°) ≈ 2.4142 cleanly partitions 0°, 45°, and 90° octants
+  if (ax >= ay * 2.4142) {
+    return {dx, dy: 0, axis: 'x'};
+  }
+  if (ay >= ax * 2.4142) {
+    return {dx: 0, dy, axis: 'y'};
+  }
+  const step = (ax + ay) * 0.5;
+  return {
+    dx: (dx >= 0 ? 1 : -1) * step,
+    dy: (dy >= 0 ? 1 : -1) * step,
+    axis: 'diag',
+  };
+}
+

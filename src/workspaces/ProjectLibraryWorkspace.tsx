@@ -268,18 +268,18 @@ export const ProjectLibraryWorkspace: React.FC = () => {
             <span>Trash ({trashedCount})</span>
           </button>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 w-full sm:w-auto">
           <input
             type="text"
             value={newFolderName}
             onChange={(e) => setNewFolderName(e.target.value)}
             placeholder="New folder..."
-            className="neu-inset-sm rounded-xl px-3 py-1.5 text-xs outline-none w-36"
+            className="neu-inset-sm rounded-xl px-3 py-1.5 text-xs outline-none flex-1 min-w-0 sm:flex-none sm:w-36"
           />
           <button
             type="button"
             onClick={() => void handleCreateFolder()}
-            className="neu-btn rounded-xl px-3 py-1.5 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+            className="neu-btn rounded-xl px-3 py-1.5 text-xs font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
           >
             <FolderPlus className="h-3.5 w-3.5" />
             <span>Add</span>
@@ -289,8 +289,8 @@ export const ProjectLibraryWorkspace: React.FC = () => {
 
       {/* Main Toolbar */}
       <div className="neu-surface-sm rounded-3xl p-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3 flex-1 min-w-60">
-          <div className="neu-inset-sm flex items-center gap-2 rounded-xl px-3.5 py-2 flex-1 max-w-xs">
+        <div className="flex flex-wrap items-center gap-3 flex-1 min-w-0 sm:min-w-60">
+          <div className="neu-inset-sm flex items-center gap-2 rounded-xl px-3.5 py-2 w-full sm:flex-1 sm:max-w-xs">
             <Search className="h-4 w-4 text-[var(--text-muted)]" />
             <input
               type="text"

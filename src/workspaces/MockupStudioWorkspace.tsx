@@ -160,10 +160,10 @@ export const MockupStudioWorkspace: React.FC = () => {
     <div className="mx-auto max-w-7xl space-y-6 py-2">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Preview Stage */}
-        <section className="lg:col-span-8 neu-surface rounded-3xl p-5 flex flex-col gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        <section className="lg:col-span-8 neu-surface rounded-3xl p-4 sm:p-5 flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
             <h2 className="font-display text-lg font-bold">Mockup Stage</h2>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {(Math.abs(stageCamera.zoom - 1) > 0.02 ||
                 Math.abs(stageCamera.panX) > 2 ||
                 Math.abs(stageCamera.panY) > 2) && (
@@ -215,13 +215,13 @@ export const MockupStudioWorkspace: React.FC = () => {
                 panY: sy - wy * nextZoom,
               });
             }}
-            className="relative neu-inset rounded-2xl min-h-[420px] overflow-hidden transition-colors touch-none"
+            className="relative neu-inset rounded-2xl min-h-[260px] sm:min-h-[420px] overflow-hidden transition-colors touch-none"
             style={{background: bgStyle}}
           >
             <div
-              className="w-full min-h-[420px] flex items-center justify-center"
+              className="w-full min-h-[260px] sm:min-h-[420px] flex items-center justify-center"
               style={{
-                padding: `${padding}px`,
+                padding: `clamp(14px, 4vw, ${padding}px)`,
                 transform: `translate(${stageCamera.panX}px, ${stageCamera.panY}px) scale(${stageCamera.zoom})`,
                 transformOrigin: '0 0',
               }}

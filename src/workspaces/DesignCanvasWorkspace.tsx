@@ -87,6 +87,7 @@ import {
   combineIntoCompoundPath,
   computeAdvancedBoolean,
   extractShapeBuilderRegions,
+  pointInContours,
   separateCompoundPath,
 } from '../utils/booleanEngine';
 import {
@@ -130,6 +131,8 @@ import {
   type BooleanOp,
   buildCubicSvgPath,
   buildSmoothCurvaturePath,
+  constrainAxisMove,
+  constrainDrawEndpoint,
   createBlendSteps,
   createRegularPolygonPoints,
   createStarPoints,
@@ -288,8 +291,26 @@ export const DesignCanvasWorkspace: React.FC = () => {
   const cameraRef = useRef<CameraState>({zoom: 0.65, panX: 40, panY: 40});
   const cameraAnimRafRef = useRef<number | null>(null);
   const syncRafRef = useRef<number | null>(null);
-  const altDuplicatedRef = useRef(false);
+  const dragSessionRef = useRef<{
+    target: FabricObject;
+    origLeft: number;
+    origTop: number;
+    origCenter: {x: number; y: number};
+    altRequested: boolean;
+    cloneSpawned: boolean;
+    memberSnapshots: Array<{
+      obj: FabricObject;
+      cx: number;
+      cy: number;
+      scaleX: number;
+      scaleY: number;
+      angle: number;
+      skewX: number;
+      skewY: number;
+    }>;
+  } | null>(null);
   const spaceDownRef = useRef(false);
+  const shiftDownRef = useRef(false);
   const isPanDraggingRef = useRef<{
     active: boolean;
     startX: number;
@@ -390,11 +411,24 @@ export const DesignCanvasWorkspace: React.FC = () => {
   const [drawBox, setDrawBox] = useState<{
     startX: number;
     startY: number;
+    rawX: number;
+    rawY: number;
     curX: number;
     curY: number;
+    shiftKey: boolean;
   } | null>(null);
   const [shapeBuilderPath, setShapeBuilderPath] = useState<Array<{x: number; y: number}>>([]);
   const [shapeBuilderTouchedIds, setShapeBuilderTouchedIds] = useState<string[]>([]);
+  const [shapeBuilderTouchedRegionIds, setShapeBuilderTouchedRegionIds] = useState<string[]>([]);
+  const [shapeBuilderMarquee, setShapeBuilderMarquee] = useState<{
+    startX: number;
+    startY: number;
+    curX: number;
+    curY: number;
+  } | null>(null);
+  const [shapeBuilderScopeIds, setShapeBuilderScopeIds] = useState<string[] | null>(null);
+  const [shapeBuilderFillMode, setShapeBuilderFillMode] = useState<'source' | 'custom'>('source');
+  const [shapeBuilderCustomFill, setShapeBuilderCustomFill] = useState('#8174D9');
   const [shapeBuilderHoverPt, setShapeBuilderHoverPt] = useState<{
     x: number;
     y: number;
@@ -1081,8 +1115,8 @@ export const DesignCanvasWorkspace: React.FC = () => {
       setInspectorRevision((r) => r + 1);
     });
 
-    // Alt + Drag duplicate & Ctrl/Cmd + Click deep group selection
-    canvas.on('mouse:down', async (opt) => {
+    // Stable Alt+Drag duplicate, Shift axis lock & Ctrl/Cmd + Click deep group selection
+    canvas.on('mouse:down', (opt) => {
       const me = opt.e as MouseEvent;
       if (me.button !== 2) {
         setContextMenu(null);
@@ -1091,6 +1125,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
         spaceDownRef.current ||
         (activeToolRef.current !== 'select' && activeToolRef.current !== 'node-select')
       ) {
+        dragSessionRef.current = null;
         return;
       }
 
@@ -1098,21 +1133,41 @@ export const DesignCanvasWorkspace: React.FC = () => {
       if ((me.ctrlKey || me.metaKey) && opt.target instanceof Group && opt.subTargets && opt.subTargets.length > 0) {
         const sub = opt.subTargets[0];
         if (sub && sub !== opt.target) {
+          dragSessionRef.current = null;
           selectDeepChild(opt.target, sub);
           return;
         }
       }
 
-      // Alt + Drag -> leave a clone behind and drag the live object cleanly
-      if (me.altKey && opt.target && opt.target.selectable !== false && !altDuplicatedRef.current) {
-        altDuplicatedRef.current = true;
-        const orig = opt.target;
-        const clone = await orig.clone(FABRIC_CANVAS_CUSTOM_PROPS);
-        assignFreshObjectIds(clone);
-        clone.set({left: orig.left, top: orig.top});
-        ensureMetadata(clone, `${(orig as NamedFabricObject).creovaName || orig.type} copy`);
-        canvas.add(clone);
-        canvas.sendObjectBackwards(clone);
+      if (opt.target && opt.target.selectable !== false && me.button !== 2) {
+        const target = opt.target;
+        const memberSnapshots =
+          target instanceof ActiveSelection
+            ? target.getObjects().map((member) => {
+                const dec = util.qrDecompose(member.calcTransformMatrix());
+                return {
+                  obj: member,
+                  cx: dec.translateX,
+                  cy: dec.translateY,
+                  scaleX: dec.scaleX,
+                  scaleY: dec.scaleY,
+                  angle: dec.angle,
+                  skewX: dec.skewX,
+                  skewY: dec.skewY,
+                };
+              })
+            : [];
+        dragSessionRef.current = {
+          target,
+          origLeft: target.left ?? 0,
+          origTop: target.top ?? 0,
+          origCenter: target.getCenterPoint(),
+          altRequested: Boolean(me.altKey),
+          cloneSpawned: false,
+          memberSnapshots,
+        };
+      } else {
+        dragSessionRef.current = null;
       }
     });
 
@@ -1126,7 +1181,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
     });
 
     canvas.on('mouse:up', () => {
-      altDuplicatedRef.current = false;
+      dragSessionRef.current = null;
       if (isTransformingRef.current) {
         isTransformingRef.current = false;
         setIsObjectTransforming(false);
@@ -1186,15 +1241,107 @@ export const DesignCanvasWorkspace: React.FC = () => {
       markTransforming();
       const target = e.target;
       if (!target) return;
+
+      const sess = dragSessionRef.current;
+      const moveEv = e.e as MouseEvent | undefined;
+      let lockedAxis: 'x' | 'y' | 'diag' | null = null;
+
+      if (sess && sess.target === target) {
+        const rawDx = (target.left ?? 0) - sess.origLeft;
+        const rawDy = (target.top ?? 0) - sess.origTop;
+        const altHeld = sess.altRequested || Boolean(moveEv?.altKey);
+
+        // Spawn duplicate cleanly only after real drag movement (>2px), never on Alt+Click
+        if (altHeld && !sess.cloneSpawned && Math.hypot(rawDx, rawDy) > 2) {
+          sess.cloneSpawned = true;
+          void (async () => {
+            isRestoringHistoryRef.current = true;
+            try {
+              if (target instanceof ActiveSelection && sess.memberSnapshots.length > 0) {
+                for (const snap of sess.memberSnapshots) {
+                  const clone = await snap.obj.clone(FABRIC_CANVAS_CUSTOM_PROPS);
+                  assignFreshObjectIds(clone);
+                  clone.set({
+                    scaleX: snap.scaleX,
+                    scaleY: snap.scaleY,
+                    angle: snap.angle,
+                    skewX: snap.skewX,
+                    skewY: snap.skewY,
+                  });
+                  clone.setPositionByOrigin(new Point(snap.cx, snap.cy), 'center', 'center');
+                  clone.setCoords();
+                  ensureMetadata(
+                    clone,
+                    `${(snap.obj as NamedFabricObject).creovaName || snap.obj.type} copy`
+                  );
+                  canvas.add(clone);
+                  canvas.sendObjectBackwards(clone);
+                }
+              } else {
+                const clone = await target.clone(FABRIC_CANVAS_CUSTOM_PROPS);
+                assignFreshObjectIds(clone);
+                clone.set({left: sess.origLeft, top: sess.origTop});
+                clone.setCoords();
+                ensureMetadata(
+                  clone,
+                  `${(target as NamedFabricObject).creovaName || target.type} copy`
+                );
+                canvas.add(clone);
+                canvas.sendObjectBackwards(clone);
+              }
+            } finally {
+              isRestoringHistoryRef.current = false;
+            }
+            scheduleSpatialAndLayersSync();
+            canvas.requestRenderAll();
+          })();
+        }
+
+        const shiftHeld = Boolean(moveEv?.shiftKey) || shiftDownRef.current;
+        if (shiftHeld) {
+          const locked = constrainAxisMove(rawDx, rawDy);
+          lockedAxis = locked.axis;
+          target.set({
+            left: sess.origLeft + locked.dx,
+            top: sess.origTop + locked.dy,
+          });
+          target.setCoords();
+        }
+      }
+
       const cfg = snapConfigRef.current;
+      const centerNow = target.getCenterPoint();
+      const axisOriginLines: SnapLine[] = [];
+      if (sess && sess.target === target && lockedAxis === 'x') {
+        axisOriginLines.push({
+          axis: 'y',
+          position: sess.origCenter.y,
+          start: Math.min(sess.origCenter.x, centerNow.x),
+          end: Math.max(sess.origCenter.x, centerNow.x),
+          kind: 'center',
+        });
+      } else if (sess && sess.target === target && lockedAxis === 'y') {
+        axisOriginLines.push({
+          axis: 'x',
+          position: sess.origCenter.x,
+          start: Math.min(sess.origCenter.y, centerNow.y),
+          end: Math.max(sess.origCenter.y, centerNow.y),
+          kind: 'center',
+        });
+      }
+
       if (!cfg.enabled) {
-        activeSnapVisualsRef.current = {lines: [], spacings: []};
+        activeSnapVisualsRef.current = {lines: axisOriginLines, spacings: []};
         return;
       }
 
       const movingRect = getFabricObjectWorldRect(target);
       const pad = 400;
-      const targetId = (target as NamedFabricObject).creovaId;
+      const activeIdSet = new Set(
+        target instanceof ActiveSelection
+          ? target.getObjects().map((o) => (o as NamedFabricObject).creovaId)
+          : [(target as NamedFabricObject).creovaId]
+      );
       const candidates = spatialGridRef.current
         .queryRect({
           left: movingRect.left - pad,
@@ -1202,7 +1349,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
           right: movingRect.right + pad,
           bottom: movingRect.bottom + pad,
         })
-        .filter((entry) => entry.id !== targetId && entry.item.visible !== false)
+        .filter((entry) => !activeIdSet.has(entry.id) && entry.item.visible !== false)
         .map((entry) => entry.bounds);
 
       const snap = computeSmartSnap(
@@ -1214,14 +1361,32 @@ export const DesignCanvasWorkspace: React.FC = () => {
         cameraRef.current.zoom
       );
 
-      if (snap.dx !== 0 || snap.dy !== 0) {
+      let snapDx = snap.dx;
+      let snapDy = snap.dy;
+      let filteredLines = snap.lines;
+      if (lockedAxis === 'x') {
+        snapDy = 0;
+        filteredLines = [...snap.lines.filter((l) => l.axis === 'x'), ...axisOriginLines];
+      } else if (lockedAxis === 'y') {
+        snapDx = 0;
+        filteredLines = [...snap.lines.filter((l) => l.axis === 'y'), ...axisOriginLines];
+      } else if (lockedAxis === 'diag') {
+        snapDx = 0;
+        snapDy = 0;
+        filteredLines = [];
+      }
+
+      if (snapDx !== 0 || snapDy !== 0) {
         target.set({
-          left: (target.left ?? 0) + snap.dx,
-          top: (target.top ?? 0) + snap.dy,
+          left: (target.left ?? 0) + snapDx,
+          top: (target.top ?? 0) + snapDy,
         });
         target.setCoords();
       }
-      activeSnapVisualsRef.current = {lines: snap.lines, spacings: snap.spacings};
+      activeSnapVisualsRef.current = {
+        lines: filteredLines,
+        spacings: lockedAxis ? [] : snap.spacings,
+      };
     });
 
     return () => {
@@ -1353,13 +1518,29 @@ export const DesignCanvasWorkspace: React.FC = () => {
     if (!activeTool.startsWith('draw-') && activeTool !== 'place-preset') {
       setDrawBox(null);
     }
-    if (activeTool !== 'shape-builder') {
+    if (activeTool === 'shape-builder') {
+      const selectedShapes = c
+        .getActiveObjects()
+        .filter((obj) => obj.selectable !== false && obj.visible !== false);
+      if (selectedShapes.length >= 2) {
+        setShapeBuilderScopeIds(selectedShapes.map((o) => ensureMetadata(o).creovaId!));
+      } else {
+        setShapeBuilderScopeIds(null);
+      }
       setShapeBuilderPath([]);
       setShapeBuilderTouchedIds([]);
+      setShapeBuilderTouchedRegionIds([]);
+      setShapeBuilderMarquee(null);
+    } else {
+      setShapeBuilderPath([]);
+      setShapeBuilderTouchedIds([]);
+      setShapeBuilderTouchedRegionIds([]);
+      setShapeBuilderMarquee(null);
       setShapeBuilderHoverPt(null);
+      setShapeBuilderScopeIds(null);
     }
     c.requestRenderAll();
-  }, [activeTool, brushColor, brushGlow, brushSize, spacePressed]);
+  }, [activeTool, brushColor, brushGlow, brushSize, ensureMetadata, spacePressed]);
 
   // Trigger re-render when grid/margins/guides/workspaceBg/activePageId change
   useEffect(() => {
@@ -1489,6 +1670,23 @@ export const DesignCanvasWorkspace: React.FC = () => {
       const c = fabricRef.current;
       const activeObj = c?.getActiveObject();
       const isEditingText = (activeObj as unknown as {isEditing?: boolean})?.isEditing;
+
+      if (e.key === 'Shift') {
+        shiftDownRef.current = true;
+        setDrawBox((prev) => {
+          if (!prev) return null;
+          const isLin = activeToolRef.current === 'draw-line' || activeToolRef.current === 'draw-arrow';
+          const constrained = constrainDrawEndpoint(
+            prev.startX,
+            prev.startY,
+            prev.rawX,
+            prev.rawY,
+            true,
+            isLin
+          );
+          return {...prev, curX: constrained.x, curY: constrained.y, shiftKey: true};
+        });
+      }
 
       if (isEditingInput || isEditingText) return;
       if (!c) return;
@@ -1718,7 +1916,22 @@ export const DesignCanvasWorkspace: React.FC = () => {
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') {
+        shiftDownRef.current = false;
+        setDrawBox((prev) => {
+          if (!prev) return null;
+          return {...prev, curX: prev.rawX, curY: prev.rawY, shiftKey: false};
+        });
+      }
       if (e.code === 'Space' && spaceDownRef.current) {
+        spaceDownRef.current = false;
+        setSpacePressed(false);
+      }
+    };
+
+    const onBlur = () => {
+      shiftDownRef.current = false;
+      if (spaceDownRef.current) {
         spaceDownRef.current = false;
         setSpacePressed(false);
       }
@@ -1726,9 +1939,11 @@ export const DesignCanvasWorkspace: React.FC = () => {
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -2979,7 +3194,10 @@ export const DesignCanvasWorkspace: React.FC = () => {
     const nextIds = [...existingIds];
     const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
     const steps = Math.max(1, Math.ceil(dist / 5));
-    const objs = c.getObjects();
+    const objs =
+      shapeBuilderShapes.length > 0
+        ? shapeBuilderShapes.map((s) => s.obj)
+        : c.getObjects();
     for (let s = 0; s <= steps; s += 1) {
       const t = s / steps;
       const sx = p1.x + (p2.x - p1.x) * t;
@@ -3027,10 +3245,14 @@ export const DesignCanvasWorkspace: React.FC = () => {
 
         const createdPaths: Path[] = [];
         regionResults.forEach((res, idx) => {
+          const resolvedFill =
+            !subtract && shapeBuilderFillMode === 'custom'
+              ? shapeBuilderCustomFill
+              : res.fill;
           const p = new Path(res.d, {
             originX: 'left',
             originY: 'top',
-            fill: res.fill,
+            fill: resolvedFill,
             strokeWidth: 0,
             fillRule: 'evenodd',
           });
@@ -3043,6 +3265,17 @@ export const DesignCanvasWorkspace: React.FC = () => {
           c.add(p);
           createdPaths.push(p);
         });
+
+        if (shapeBuilderScopeIds) {
+          const createdIds = createdPaths.map((cp) => ensureMetadata(cp).creovaId!);
+          setShapeBuilderScopeIds((prev) => {
+            if (!prev) return null;
+            const remaining = prev
+              .filter((id) => !affectedSourceIds.has(id))
+              .concat(createdIds);
+            return remaining.length >= 2 ? remaining : null;
+          });
+        }
 
         if (createdPaths.length === 1) {
           c.setActiveObject(createdPaths[0]);
@@ -3061,7 +3294,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
             ? 'Punched shape region'
             : affectedSourceIds.size >= 2
             ? `Merged ${srcCount} shapes`
-            : 'Built shape region',
+            : 'Extracted shape region',
         });
         return;
       }
@@ -3072,10 +3305,20 @@ export const DesignCanvasWorkspace: React.FC = () => {
       .filter((o): o is FabricObject => Boolean(o));
 
     if (subtract && hits.length === 1 && dragDist < 14) {
+      const removedId = ensureMetadata(hits[0]).creovaId!;
       c.discardActiveObject();
       c.remove(hits[0]);
+      if (shapeBuilderScopeIds) {
+        setShapeBuilderScopeIds((prev) => {
+          if (!prev) return null;
+          const remaining = prev.filter((id) => id !== removedId);
+          return remaining.length >= 2 ? remaining : null;
+        });
+      }
       c.requestRenderAll();
+      scheduleSpatialAndLayersSync();
       setInspectorRevision((r) => r + 1);
+      pushHistorySnapshot('Shape Builder Remove');
       addToast({type: 'info', title: 'Shape region removed'});
       return;
     }
@@ -3084,13 +3327,16 @@ export const DesignCanvasWorkspace: React.FC = () => {
       addToast({
         type: 'info',
         title: 'Drag across 2 or more shapes',
-        description: 'Move freely over shapes to unite · Hold Alt or toggle Subtract to punch out.',
+        description: 'Drag or Shift+Drag box over regions to unite · Hold Alt or Erase to punch.',
       });
       return;
     }
 
     const mergedPath =
       computeAdvancedBoolean(hits, subtract ? 'subtract' : 'union')[0] ?? hits[0];
+    if (!subtract && shapeBuilderFillMode === 'custom') {
+      mergedPath.set({fill: shapeBuilderCustomFill});
+    }
     ensureMetadata(
       mergedPath,
       subtract ? 'Shape Subtract' : 'Shape Merge',
@@ -3101,6 +3347,15 @@ export const DesignCanvasWorkspace: React.FC = () => {
     hits.forEach((h) => c.remove(h));
     c.add(mergedPath);
     c.setActiveObject(mergedPath);
+    if (shapeBuilderScopeIds) {
+      const hitSet = new Set(hits.map((h) => ensureMetadata(h).creovaId!));
+      const newId = ensureMetadata(mergedPath).creovaId!;
+      setShapeBuilderScopeIds((prev) => {
+        if (!prev) return null;
+        const remaining = prev.filter((id) => !hitSet.has(id)).concat(newId);
+        return remaining.length >= 2 ? remaining : null;
+      });
+    }
     c.requestRenderAll();
     scheduleSpatialAndLayersSync();
     setInspectorRevision((r) => r + 1);
@@ -3109,6 +3364,41 @@ export const DesignCanvasWorkspace: React.FC = () => {
       type: 'success',
       title: subtract ? `Subtracted ${hits.length} shapes` : `Merged ${hits.length} shapes`,
     });
+  };
+
+  const handleShapeBuilderDivideAll = () => {
+    const c = fabricRef.current;
+    if (!c || shapeBuilderShapes.length < 2) return;
+    const targets = shapeBuilderShapes.map((s) => s.obj);
+    const abId = (targets[0] as NamedFabricObject).creovaArtboardId;
+    const pieces = computeAdvancedBoolean(targets, 'divide');
+    if (pieces.length === 0) return;
+
+    c.discardActiveObject();
+    targets.forEach((t) => c.remove(t));
+    const created: FabricObject[] = [];
+    pieces.forEach((piece, idx) => {
+      if (shapeBuilderFillMode === 'custom') {
+        piece.set({fill: shapeBuilderCustomFill});
+      }
+      ensureMetadata(piece, `Region ${idx + 1}`, abId);
+      applyIllustratorSelectionStyle(piece);
+      c.add(piece);
+      created.push(piece);
+    });
+    if (shapeBuilderScopeIds) {
+      setShapeBuilderScopeIds(created.map((p) => ensureMetadata(p).creovaId!));
+    }
+    if (created.length === 1) {
+      c.setActiveObject(created[0]);
+    } else if (created.length > 1) {
+      c.setActiveObject(new ActiveSelection(created, {canvas: c}));
+    }
+    c.requestRenderAll();
+    scheduleSpatialAndLayersSync();
+    setInspectorRevision((r) => r + 1);
+    pushHistorySnapshot('Shape Builder Divide All');
+    addToast({type: 'success', title: `Divided into ${created.length} clean regions`});
   };
 
   const addTextPreset = (
@@ -3505,7 +3795,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
       return `Curvature Tool (${curvaturePoints.length} pts): Click to plot smooth curve · Enter to finish`;
     }
     if (activeTool === 'shape-builder') {
-      return 'Shape Builder (Shift+M): Drag across regions to unite · Alt+Click/Drag to punch region';
+      return 'Shape Builder (Shift+M): Drag or Shift+Drag marquee to merge · Alt+Click/Drag to erase';
     }
     if (activeTool === 'zoom') {
       return 'Zoom Tool: Click canvas to zoom in · Alt+Click to zoom out · Esc for Select';
@@ -3514,11 +3804,15 @@ export const DesignCanvasWorkspace: React.FC = () => {
       return 'Brush Tool: Paint freehand strokes on the canvas';
     }
     if (activeTool === 'place-preset' && pendingPreset) {
-      return `Click or drag on canvas to place "${pendingPreset.name}" · Esc to cancel`;
+      return `Click or drag on canvas to place "${pendingPreset.name}" (Shift locks 1:1) · Esc to cancel`;
     }
     if (activeTool.startsWith('draw-')) {
       const label = activeTool.replace('draw-', '').toUpperCase();
-      return `Click or drag on canvas to place ${label} · Esc to cancel`;
+      const shiftHint =
+        activeTool === 'draw-line' || activeTool === 'draw-arrow'
+          ? 'Shift snaps 45°'
+          : 'Shift locks 1:1';
+      return `Click or drag to draw ${label} (${shiftHint}) · Esc to cancel`;
     }
     return null;
   }, [
@@ -3536,9 +3830,21 @@ export const DesignCanvasWorkspace: React.FC = () => {
     if (activeTool !== 'shape-builder') return [];
     const c = fabricRef.current;
     if (!c) return [];
+    const scopeSet =
+      shapeBuilderScopeIds && shapeBuilderScopeIds.length >= 2
+        ? new Set(shapeBuilderScopeIds)
+        : null;
     return c
       .getObjects()
-      .filter((obj) => obj.selectable !== false && obj.visible !== false)
+      .filter((obj) => {
+        if (obj.selectable === false || obj.visible === false) return false;
+        const meta = ensureMetadata(obj);
+        if (scopeSet) return scopeSet.has(meta.creovaId!);
+        if (pagesRef.current.length > 1 && meta.creovaArtboardId && activePageIdRef.current) {
+          return meta.creovaArtboardId === activePageIdRef.current;
+        }
+        return true;
+      })
       .map((obj) => {
         const id = ensureMetadata(obj).creovaId!;
         const d = objectToSvgPathData(obj);
@@ -3546,7 +3852,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
       })
       .filter((item): item is {id: string; d: string; obj: FabricObject} => Boolean(item));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTool, layers, inspectorRevision]);
+  }, [activeTool, layers, inspectorRevision, shapeBuilderScopeIds]);
 
   const shapeBuilderArrangement = useMemo(() => {
     if (activeTool !== 'shape-builder' || shapeBuilderShapes.length < 2) {
@@ -3557,6 +3863,79 @@ export const DesignCanvasWorkspace: React.FC = () => {
     }
     return extractShapeBuilderRegions(shapeBuilderShapes.map((s) => s.obj));
   }, [activeTool, shapeBuilderShapes]);
+
+  const isPointInRegionFast = useCallback(
+    (reg: (typeof shapeBuilderArrangement.regions)[number], x: number, y: number): boolean => {
+      if (reg.bounds) {
+        if (x < reg.bounds.minX || x > reg.bounds.maxX || y < reg.bounds.minY || y > reg.bounds.maxY) {
+          return false;
+        }
+      }
+      if (reg.contours) {
+        return pointInContours({x, y}, reg.contours);
+      }
+      return isPointInsideShape(new Path(reg.d), x, y);
+    },
+    []
+  );
+
+  const findRegionsInMarquee = useCallback(
+    (x1: number, y1: number, x2: number, y2: number): string[] => {
+      const minX = Math.min(x1, x2);
+      const maxX = Math.max(x1, x2);
+      const minY = Math.min(y1, y2);
+      const maxY = Math.max(y1, y2);
+      if (maxX - minX < 3 && maxY - minY < 3) {
+        return shapeBuilderArrangement.regions
+          .filter((reg) => isPointInRegionFast(reg, x1, y1))
+          .map((reg) => reg.id);
+      }
+      const hits: string[] = [];
+      for (const reg of shapeBuilderArrangement.regions) {
+        const b = reg.bounds;
+        if (b && (b.maxX < minX || b.minX > maxX || b.maxY < minY || b.minY > maxY)) {
+          continue;
+        }
+        const ip = reg.interiorPoint;
+        if (ip.x >= minX && ip.x <= maxX && ip.y >= minY && ip.y <= maxY) {
+          hits.push(reg.id);
+          continue;
+        }
+        if (reg.contours) {
+          let matched = false;
+          for (const ring of reg.contours) {
+            for (const p of ring) {
+              if (p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY) {
+                matched = true;
+                break;
+              }
+            }
+            if (matched) break;
+          }
+          if (!matched && b) {
+            const ix1 = Math.max(minX, b.minX);
+            const ix2 = Math.min(maxX, b.maxX);
+            const iy1 = Math.max(minY, b.minY);
+            const iy2 = Math.min(maxY, b.maxY);
+            if (ix2 > ix1 && iy2 > iy1) {
+              for (let gx = 1; gx <= 3 && !matched; gx += 1) {
+                for (let gy = 1; gy <= 3 && !matched; gy += 1) {
+                  const sx = ix1 + ((ix2 - ix1) * gx) / 4;
+                  const sy = iy1 + ((iy2 - iy1) * gy) / 4;
+                  if (pointInContours({x: sx, y: sy}, reg.contours)) {
+                    matched = true;
+                  }
+                }
+              }
+            }
+          }
+          if (matched) hits.push(reg.id);
+        }
+      }
+      return hits;
+    },
+    [isPointInRegionFast, shapeBuilderArrangement.regions]
+  );
 
   const shapeBuilderHoveredId = useMemo(() => {
     if (activeTool !== 'shape-builder' || !shapeBuilderHoverPt) return null;
@@ -3577,16 +3956,16 @@ export const DesignCanvasWorkspace: React.FC = () => {
   );
 
   return (
-    <div className="flex flex-col h-[calc(100dvh-8.75rem)] md:h-[calc(100dvh-5.35rem)] xl:h-[calc(100dvh-6.5rem)] gap-2">
+    <div className="flex flex-col h-[calc(100dvh-4.35rem)] md:h-[calc(100dvh-5.35rem)] xl:h-[calc(100dvh-6.5rem)] gap-1.5 sm:gap-2">
       {/* Multi-Artboard Header Strip */}
-      <div className="neu-surface-sm rounded-2xl px-2.5 sm:px-3 py-1.5 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar shrink-0">
-        <div className="flex items-center gap-1.5 overflow-x-auto">
+      <div className="neu-surface-sm rounded-2xl px-2 sm:px-3 py-1.5 flex items-center justify-between gap-1.5 sm:gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 flex-1 min-w-0 overflow-x-auto no-scrollbar">
           {pages.map((p, idx) => {
             const isActive = p.id === activePageId;
             return (
               <div
                 key={p.id}
-                className={`group flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs transition shrink-0 ${
+                className={`group flex items-center gap-1 rounded-xl px-2 sm:px-2.5 py-1 text-xs transition shrink-0 ${
                   isActive ? 'neu-inset text-[var(--accent)] font-semibold' : 'neu-btn'
                 }`}
               >
@@ -3660,7 +4039,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => void handleAddArtboard()}
-            className="neu-btn rounded-xl px-2.5 py-1 text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+            className="neu-btn rounded-xl px-2 sm:px-2.5 py-1 text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>Page</span>
@@ -3668,7 +4047,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => void handleDuplicateArtboard()}
-            className="neu-btn rounded-xl px-2.5 py-1 text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+            className="neu-btn rounded-xl px-2 sm:px-2.5 py-1 text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
             title="Duplicate active artboard"
           >
             <Copy className="h-3 w-3" />
@@ -3676,10 +4055,10 @@ export const DesignCanvasWorkspace: React.FC = () => {
           </button>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
           {activeTool === 'bezier' && (
-            <div className="flex items-center gap-1.5 mr-2">
-              <span className="text-[11px] font-semibold text-[var(--accent)]">
+            <div className="flex items-center gap-1 mr-1">
+              <span className="hidden sm:inline text-[11px] font-semibold text-[var(--accent)]">
                 Pen ({bezierAnchors.length} pts)
               </span>
               <button
@@ -3703,8 +4082,8 @@ export const DesignCanvasWorkspace: React.FC = () => {
           )}
 
           {activeTool === 'curvature' && (
-            <div className="flex items-center gap-1.5 mr-2">
-              <span className="text-[11px] font-semibold text-[var(--accent)]">
+            <div className="flex items-center gap-1 mr-1">
+              <span className="hidden sm:inline text-[11px] font-semibold text-[var(--accent)]">
                 Curvature ({curvaturePoints.length} pts)
               </span>
               <button
@@ -3730,28 +4109,32 @@ export const DesignCanvasWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={fitAllArtboardsToViewport}
-            className="neu-btn rounded-xl px-2.5 py-1.5 text-xs font-medium flex items-center gap-1 whitespace-nowrap cursor-pointer"
+            className="neu-btn rounded-xl p-1.5 sm:px-2.5 sm:py-1.5 text-xs font-medium flex items-center gap-1 whitespace-nowrap cursor-pointer"
             title="Fit All Artboards (Ctrl+1)"
+            aria-label="Fit All Artboards"
           >
             <Maximize2 className="h-3.5 w-3.5" />
             <span className="hidden md:inline">Fit All</span>
           </button>
 
           {/* Tablet/Mobile quick drawer triggers for Props, Layers, and Selection Actions */}
-          <div className="flex xl:hidden items-center gap-1.5 pl-1 border-l border-[var(--border-hairline)]">
+          <div className="flex xl:hidden items-center gap-1 sm:gap-1.5 pl-1 border-l border-[var(--border-hairline)]">
             {selectedObject && (
               <button
                 type="button"
                 onClick={(e) => {
                   const rect = e.currentTarget.getBoundingClientRect();
-                  setContextMenu({x: Math.max(12, rect.left - 180), y: rect.bottom + 8});
+                  setContextMenu({
+                    x: Math.max(12, Math.min(rect.left - 180, window.innerWidth - 268)),
+                    y: rect.bottom + 8,
+                  });
                 }}
                 data-testid="tablet-selection-actions-btn"
-                className="neu-btn-accent rounded-xl px-2.5 py-1.5 text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                className="neu-btn-accent rounded-xl px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer"
                 title="Quick selection actions (Duplicate, Edit Nodes, Lock, Delete)"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                <span>Actions</span>
+                <span className="hidden sm:inline">Actions</span>
               </button>
             )}
             <button
@@ -3765,7 +4148,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
                   setRightPanelOpen(true);
                 }
               }}
-              className={`rounded-xl px-2.5 py-1.5 text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+              className={`rounded-xl px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer ${
                 rightPanelOpen && rightTab === 'inspector'
                   ? 'neu-inset text-[var(--accent)]'
                   : 'neu-btn'
@@ -3786,7 +4169,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
                   setRightPanelOpen(true);
                 }
               }}
-              className={`rounded-xl px-2.5 py-1.5 text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+              className={`rounded-xl px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer ${
                 rightPanelOpen && rightTab === 'layers'
                   ? 'neu-inset text-[var(--accent)]'
                   : 'neu-btn'
@@ -3801,10 +4184,10 @@ export const DesignCanvasWorkspace: React.FC = () => {
       </div>
 
       {/* Main Editor 4-Zone Area (Rail + Canva Studio Drawer + Infinite Viewport + Right Inspector) */}
-      <div className="flex flex-1 min-h-0 gap-2 sm:gap-2.5 relative">
+      <div className="flex flex-1 min-h-0 gap-1.5 sm:gap-2.5 relative">
         {/* Left Illustrator/Canva Tool Rail */}
         {leftPanelOpen && (
-          <aside className="relative z-40 xl:z-auto neu-surface rounded-3xl p-1.5 sm:p-2 flex flex-col gap-1.5 w-14 sm:w-[64px] items-center overflow-y-auto no-scrollbar shrink-0">
+          <aside className="relative z-40 xl:z-auto neu-surface rounded-2xl sm:rounded-3xl p-1 sm:p-2 flex flex-col gap-1 sm:gap-1.5 w-12 sm:w-[64px] items-center overflow-y-auto no-scrollbar shrink-0">
             <button
               type="button"
               onClick={() => setDrawerTab(drawerTab === 'elements' ? null : 'elements')}
@@ -3947,7 +4330,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
                   if (!shapesMenuOpen && shapesBtnRef.current) {
                     const rect = shapesBtnRef.current.getBoundingClientRect();
                     setShapesMenuPos({
-                      left: Math.min(rect.right + 10, Math.max(12, window.innerWidth - 244)),
+                      left: Math.max(12, Math.min(rect.right + 8, window.innerWidth - 236)),
                       top: Math.max(12, Math.min(rect.top - 40, window.innerHeight - 360)),
                     });
                   }
@@ -4086,7 +4469,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
               className="xl:hidden absolute inset-0 z-20 rounded-3xl bg-black/15"
               onClick={() => setDrawerTab(null)}
             />
-            <aside className="absolute left-[4rem] sm:left-[4.625rem] top-0 bottom-0 z-30 w-72 max-w-[calc(100%-4.5rem)] shadow-2xl xl:static xl:w-64 xl:shadow-none xl:z-auto flex neu-surface rounded-3xl p-3.5 flex-col gap-3 overflow-y-auto no-scrollbar shrink-0">
+            <aside className="absolute left-[3.35rem] sm:left-[4.625rem] top-0 bottom-0 z-30 w-[calc(100%-3.5rem)] sm:w-72 xl:static xl:w-64 xl:shadow-none xl:z-auto shadow-2xl flex neu-surface rounded-2xl sm:rounded-3xl p-3 sm:p-3.5 flex-col gap-3 overflow-y-auto no-scrollbar shrink-0">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold capitalize text-[var(--text-primary)]">
                 {drawerTab === 'elements'
@@ -4421,25 +4804,16 @@ export const DesignCanvasWorkspace: React.FC = () => {
             }}
           />
 
-          {/* Canvas Metadata Pill + Active Tool HUD */}
-          <div className="absolute top-8 left-8 right-4 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
-            <div className="neu-surface-sm rounded-xl px-2.5 py-1 flex items-center gap-2 text-[11px] font-mono-tabular text-[var(--text-muted)] shadow-xs">
-              <span>{project?.name ?? 'Studio Canvas'}</span>
-              <span>·</span>
-              <span>{activeArtboard?.name ?? 'Page 1'}</span>
-              <span>·</span>
-              <span>
-                {canvasWidth} × {canvasHeight}px
-              </span>
-            </div>
-
-            {activePlacementHint && (
-              <div className="pointer-events-auto neu-surface-sm rounded-xl px-3 py-1 flex items-center gap-2.5 text-[11px] font-semibold text-[var(--accent)] shadow-sm">
+          {/* Active Tool HUD */}
+          {activePlacementHint && (
+            <div className="absolute top-7 right-2.5 sm:top-8 sm:right-4 z-30 flex justify-end pointer-events-none max-w-[calc(100vw-4.5rem)] sm:max-w-none">
+              <div className="pointer-events-none neu-surface-sm rounded-xl px-2.5 sm:px-3 py-1 flex flex-wrap items-center justify-end gap-1.5 sm:gap-2.5 text-[11px] font-semibold text-[var(--accent)] shadow-sm">
                 <span>{activePlacementHint}</span>
                 {activeTool === 'shape-builder' && (
-                  <div className="flex items-center gap-1 pl-2 border-l border-[var(--border-hairline)]">
+                  <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 pl-2 border-l border-[var(--border-hairline)]">
                     <button
                       type="button"
+                      data-testid="sb-mode-unite"
                       onClick={() => setShapeBuilderMode('unite')}
                       className={`rounded-lg px-2 py-0.5 text-[10px] cursor-pointer ${
                         shapeBuilderMode === 'unite'
@@ -4447,10 +4821,11 @@ export const DesignCanvasWorkspace: React.FC = () => {
                           : 'neu-btn text-[var(--text-secondary)]'
                       }`}
                     >
-                      + Unite
+                      + Merge
                     </button>
                     <button
                       type="button"
+                      data-testid="sb-mode-subtract"
                       onClick={() => setShapeBuilderMode('subtract')}
                       className={`rounded-lg px-2 py-0.5 text-[10px] cursor-pointer ${
                         shapeBuilderMode === 'subtract'
@@ -4458,12 +4833,79 @@ export const DesignCanvasWorkspace: React.FC = () => {
                           : 'neu-btn text-[var(--text-secondary)]'
                       }`}
                     >
-                      - Subtract
+                      − Erase
+                    </button>
+
+                    <div className="flex items-center gap-1 pl-1.5 border-l border-[var(--border-hairline)]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setShapeBuilderFillMode((m) => (m === 'source' ? 'custom' : 'source'))
+                        }
+                        className={`rounded-lg px-2 py-0.5 text-[10px] cursor-pointer ${
+                          shapeBuilderFillMode === 'custom'
+                            ? 'neu-inset-sm text-[var(--accent)] font-bold'
+                            : 'neu-btn text-[var(--text-secondary)]'
+                        }`}
+                        title="Toggle between original shape fill or custom swatch fill"
+                      >
+                        {shapeBuilderFillMode === 'custom' ? 'Swatch Fill' : 'Source Fill'}
+                      </button>
+                      {shapeBuilderFillMode === 'custom' && (
+                        <input
+                          type="color"
+                          value={shapeBuilderCustomFill}
+                          onChange={(e) => setShapeBuilderCustomFill(e.target.value)}
+                          className="h-5 w-5 rounded border-0 bg-transparent cursor-pointer"
+                          title="Custom Shape Builder fill color"
+                        />
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      data-testid="sb-scope-toggle"
+                      onClick={() => {
+                        if (shapeBuilderScopeIds) {
+                          setShapeBuilderScopeIds(null);
+                        } else if (selectedIds.length >= 2) {
+                          setShapeBuilderScopeIds(selectedIds);
+                        }
+                      }}
+                      className={`rounded-lg px-2 py-0.5 text-[10px] font-medium cursor-pointer ${
+                        shapeBuilderScopeIds
+                          ? 'neu-inset-sm text-[var(--accent)] font-semibold'
+                          : 'neu-btn text-[var(--text-secondary)]'
+                      }`}
+                      title={
+                        shapeBuilderScopeIds
+                          ? 'Currently focused on selected shapes · Click to include all artboard shapes'
+                          : 'Include only selected shapes when 2+ are selected'
+                      }
+                    >
+                      {shapeBuilderScopeIds
+                        ? `Focused (${shapeBuilderShapes.length})`
+                        : `All (${shapeBuilderShapes.length})`}
+                    </button>
+
+                    <span className="font-mono-tabular text-[10px] text-[var(--text-muted)] px-1">
+                      {shapeBuilderArrangement.regions.length} regions
+                    </span>
+
+                    <button
+                      type="button"
+                      data-testid="sb-divide-all"
+                      disabled={shapeBuilderShapes.length < 2}
+                      onClick={handleShapeBuilderDivideAll}
+                      className="neu-btn rounded-lg px-2 py-0.5 text-[10px] font-semibold text-[var(--text-primary)] cursor-pointer disabled:opacity-40"
+                      title="Split all focused shapes into individual selectable pieces"
+                    >
+                      Divide All
                     </button>
                   </div>
                 )}
                 {activeTool === 'pen' && (
-                  <div className="flex items-center gap-1.5 pl-2 border-l border-[var(--border-hairline)] text-[var(--text-primary)]">
+                  <div className="pointer-events-auto flex items-center gap-1.5 pl-2 border-l border-[var(--border-hairline)] text-[var(--text-primary)]">
                     <input
                       type="color"
                       value={brushColor}
@@ -4512,14 +4954,14 @@ export const DesignCanvasWorkspace: React.FC = () => {
                       setPendingPreset(null);
                       setActiveTool('select');
                     }}
-                    className="neu-btn rounded-lg px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] cursor-pointer"
+                    className="pointer-events-auto neu-btn rounded-lg px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] cursor-pointer"
                   >
                     Done
                   </button>
                 )}
               </div>
-            )}
-          </div>
+            </div>
+          )}
 
           {/* Interactive World-Space Artboard Header Labels (Click to focus, Drag to move artboard+contents) */}
           {pages.map((ab) => {
@@ -4582,15 +5024,44 @@ export const DesignCanvasWorkspace: React.FC = () => {
                 try {
                   e.currentTarget.setPointerCapture(e.pointerId);
                 } catch {
-                  // ignore synthetic test events
+                  // ignore synthetic pointer events
                 }
                 const pt = toWorldCoords(e.clientX, e.clientY);
-                setDrawBox({startX: pt.x, startY: pt.y, curX: pt.x, curY: pt.y});
+                const isShift = Boolean(e.shiftKey || shiftDownRef.current);
+                setDrawBox({
+                  startX: pt.x,
+                  startY: pt.y,
+                  rawX: pt.x,
+                  rawY: pt.y,
+                  curX: pt.x,
+                  curY: pt.y,
+                  shiftKey: isShift,
+                });
               }}
               onPointerMove={(e) => {
                 if (!drawBox || !e.isPrimary || isMultiTouchActive()) return;
                 const pt = toWorldCoords(e.clientX, e.clientY);
-                setDrawBox((prev) => (prev ? {...prev, curX: pt.x, curY: pt.y} : null));
+                const isShift = Boolean(e.shiftKey || shiftDownRef.current);
+                const isLinear = activeTool === 'draw-line' || activeTool === 'draw-arrow';
+                setDrawBox((prev) => {
+                  if (!prev) return null;
+                  const cPt = constrainDrawEndpoint(
+                    prev.startX,
+                    prev.startY,
+                    pt.x,
+                    pt.y,
+                    isShift,
+                    isLinear
+                  );
+                  return {
+                    ...prev,
+                    rawX: pt.x,
+                    rawY: pt.y,
+                    curX: cPt.x,
+                    curY: cPt.y,
+                    shiftKey: isShift,
+                  };
+                });
               }}
               onPointerUp={(e) => {
                 if (!drawBox) return;
@@ -4603,11 +5074,21 @@ export const DesignCanvasWorkspace: React.FC = () => {
                   // ignore
                 }
                 const pt = toWorldCoords(e.clientX, e.clientY);
+                const isShift = Boolean(e.shiftKey || shiftDownRef.current);
+                const isLinear = activeTool === 'draw-line' || activeTool === 'draw-arrow';
+                const cPt = constrainDrawEndpoint(
+                  drawBox.startX,
+                  drawBox.startY,
+                  pt.x,
+                  pt.y,
+                  isShift,
+                  isLinear
+                );
                 if (activeTool === 'place-preset' && pendingPreset) {
-                  placePresetAtBounds(pendingPreset, drawBox.startX, drawBox.startY, pt.x, pt.y);
+                  placePresetAtBounds(pendingPreset, drawBox.startX, drawBox.startY, cPt.x, cPt.y);
                 } else if (activeTool.startsWith('draw-')) {
                   const kind = activeTool.replace('draw-', '') as DrawShapeKind;
-                  createShapeAtBounds(kind, drawBox.startX, drawBox.startY, pt.x, pt.y);
+                  createShapeAtBounds(kind, drawBox.startX, drawBox.startY, cPt.x, cPt.y);
                 }
                 setDrawBox(null);
               }}
@@ -4870,9 +5351,17 @@ export const DesignCanvasWorkspace: React.FC = () => {
                       <g
                         transform={`translate(${drawBox.curX + 12 / camera.zoom}, ${drawBox.curY - 12 / camera.zoom}) scale(${1 / camera.zoom})`}
                       >
-                        <rect x={0} y={-14} width={96} height={20} rx={6} fill="#1E293B" opacity={0.9} />
+                        <rect
+                          x={0}
+                          y={-14}
+                          width={drawBox.shiftKey ? 128 : 96}
+                          height={20}
+                          rx={6}
+                          fill={drawBox.shiftKey ? '#4F46E5' : '#1E293B'}
+                          opacity={0.94}
+                        />
                         <text
-                          x={48}
+                          x={drawBox.shiftKey ? 64 : 48}
                           y={0}
                           textAnchor="middle"
                           fontSize={10}
@@ -4880,8 +5369,8 @@ export const DesignCanvasWorkspace: React.FC = () => {
                           fill="#FFFFFF"
                         >
                           {activeTool === 'draw-line' || activeTool === 'draw-arrow'
-                            ? `${Math.round(dragLen)}px · ${Math.round((angleRad * 180) / Math.PI)}°`
-                            : `${Math.round(bw)} × ${Math.round(bh)}`}
+                            ? `${Math.round(dragLen)}px · ${Math.round((angleRad * 180) / Math.PI)}°${drawBox.shiftKey ? ' · 45°' : ''}`
+                            : `${Math.round(bw)} × ${Math.round(bh)}${drawBox.shiftKey ? ' · 1:1' : ''}`}
                         </text>
                       </g>
                     </g>
@@ -4903,7 +5392,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
             />
           )}
 
-          {/* Illustrator-Style Minimal-Region Shape Builder Interactive Overlay */}
+          {/* Focused Minimal-Region Shape Builder Interactive Overlay */}
           {activeTool === 'shape-builder' && !spacePressed && (
             <svg
               viewBox={`0 0 ${Math.max(1, viewportSize.width)} ${Math.max(1, viewportSize.height)}`}
@@ -4918,20 +5407,77 @@ export const DesignCanvasWorkspace: React.FC = () => {
                   // ignore synthetic pointer events
                 }
                 const pt = toWorldCoords(e.clientX, e.clientY);
-                const hit = findTopShapeAtPoint(pt.x, pt.y);
-                const initIds = hit ? [ensureMetadata(hit).creovaId!] : [];
+                setShapeBuilderHoverPt({x: pt.x, y: pt.y, alt: e.altKey});
+
+                if (e.shiftKey && shapeBuilderArrangement.regions.length > 0) {
+                  setShapeBuilderMarquee({startX: pt.x, startY: pt.y, curX: pt.x, curY: pt.y});
+                  setShapeBuilderTouchedRegionIds(findRegionsInMarquee(pt.x, pt.y, pt.x, pt.y));
+                  setShapeBuilderPath([]);
+                  setShapeBuilderTouchedIds([]);
+                  return;
+                }
+
+                const hitShape = shapeBuilderShapes.findLast((s) =>
+                  isPointInsideShape(s.obj, pt.x, pt.y)
+                );
+                const initIds = hitShape ? [hitShape.id] : [];
+                const hitRegionIds = shapeBuilderArrangement.regions
+                  .filter((reg) => isPointInRegionFast(reg, pt.x, pt.y))
+                  .map((reg) => reg.id);
                 setShapeBuilderPath([pt]);
                 setShapeBuilderTouchedIds(initIds);
-                setShapeBuilderHoverPt({x: pt.x, y: pt.y, alt: e.altKey});
+                setShapeBuilderTouchedRegionIds(hitRegionIds);
               }}
               onPointerMove={(e) => {
                 const pt = toWorldCoords(e.clientX, e.clientY);
                 setShapeBuilderHoverPt({x: pt.x, y: pt.y, alt: e.altKey});
+
+                if (shapeBuilderMarquee) {
+                  setShapeBuilderMarquee((prev) => (prev ? {...prev, curX: pt.x, curY: pt.y} : null));
+                  setShapeBuilderTouchedRegionIds(
+                    findRegionsInMarquee(
+                      shapeBuilderMarquee.startX,
+                      shapeBuilderMarquee.startY,
+                      pt.x,
+                      pt.y
+                    )
+                  );
+                  return;
+                }
+
                 if (shapeBuilderPath.length === 0) return;
                 const last = shapeBuilderPath[shapeBuilderPath.length - 1];
-                if (Math.hypot(pt.x - last.x, pt.y - last.y) < 3) return;
+                const segDist = Math.hypot(pt.x - last.x, pt.y - last.y);
+                if (segDist < 3) return;
                 setShapeBuilderPath((prev) => [...prev, pt]);
                 setShapeBuilderTouchedIds((prev) => collectShapesAlongSegment(last, pt, prev));
+
+                if (shapeBuilderArrangement.regions.length > 0) {
+                  const steps = Math.max(1, Math.ceil(segDist / 5));
+                  const crossed: string[] = [];
+                  for (let s = 0; s <= steps; s += 1) {
+                    const sx = last.x + ((pt.x - last.x) * s) / steps;
+                    const sy = last.y + ((pt.y - last.y) * s) / steps;
+                    for (const reg of shapeBuilderArrangement.regions) {
+                      if (!crossed.includes(reg.id) && isPointInRegionFast(reg, sx, sy)) {
+                        crossed.push(reg.id);
+                      }
+                    }
+                  }
+                  if (crossed.length > 0) {
+                    setShapeBuilderTouchedRegionIds((prev) => {
+                      const merged = new Set(prev);
+                      let changed = false;
+                      crossed.forEach((id) => {
+                        if (!merged.has(id)) {
+                          merged.add(id);
+                          changed = true;
+                        }
+                      });
+                      return changed ? Array.from(merged) : prev;
+                    });
+                  }
+                }
               }}
               onPointerUp={(e) => {
                 e.stopPropagation();
@@ -4942,8 +5488,25 @@ export const DesignCanvasWorkspace: React.FC = () => {
                 } catch {
                   // ignore
                 }
-                if (shapeBuilderPath.length === 0) return;
                 const pt = toWorldCoords(e.clientX, e.clientY);
+                const isSubtract = e.altKey || shapeBuilderMode === 'subtract';
+
+                if (shapeBuilderMarquee) {
+                  const matchedIds = findRegionsInMarquee(
+                    shapeBuilderMarquee.startX,
+                    shapeBuilderMarquee.startY,
+                    pt.x,
+                    pt.y
+                  );
+                  if (matchedIds.length > 0) {
+                    applyShapeBuilderPath([], isSubtract, 20, matchedIds);
+                  }
+                  setShapeBuilderMarquee(null);
+                  setShapeBuilderTouchedRegionIds([]);
+                  return;
+                }
+
+                if (shapeBuilderPath.length === 0) return;
                 const last = shapeBuilderPath[shapeBuilderPath.length - 1];
                 const fullPath = [...shapeBuilderPath, pt];
                 const finalIds = collectShapesAlongSegment(last, pt, shapeBuilderTouchedIds);
@@ -4954,28 +5517,25 @@ export const DesignCanvasWorkspace: React.FC = () => {
                       : acc + Math.hypot(p.x - fullPath[idx - 1].x, p.y - fullPath[idx - 1].y),
                   0
                 );
-                // Collect minimal planar faces swept along the gesture path
-                const c = fabricRef.current;
-                const regionIdsSet = new Set<string>();
-                if (c && shapeBuilderArrangement.regions.length > 0) {
+
+                const regionIdsSet = new Set<string>(shapeBuilderTouchedRegionIds);
+                if (shapeBuilderArrangement.regions.length > 0) {
                   for (let i = 0; i < fullPath.length; i += 1) {
                     const p1 = fullPath[Math.max(0, i - 1)];
                     const p2 = fullPath[i];
                     const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-                    const steps = Math.max(1, Math.ceil(dist / 6));
+                    const steps = Math.max(1, Math.ceil(dist / 5));
                     for (let s = 0; s <= steps; s += 1) {
                       const sx = p1.x + ((p2.x - p1.x) * s) / steps;
                       const sy = p1.y + ((p2.y - p1.y) * s) / steps;
                       for (const reg of shapeBuilderArrangement.regions) {
-                        const tmpPath = new Path(reg.d);
-                        if (isPointInsideShape(tmpPath, sx, sy)) {
+                        if (!regionIdsSet.has(reg.id) && isPointInRegionFast(reg, sx, sy)) {
                           regionIdsSet.add(reg.id);
                         }
                       }
                     }
                   }
                 }
-                const isSubtract = e.altKey || shapeBuilderMode === 'subtract';
                 applyShapeBuilderPath(
                   finalIds,
                   isSubtract,
@@ -4984,6 +5544,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
                 );
                 setShapeBuilderPath([]);
                 setShapeBuilderTouchedIds([]);
+                setShapeBuilderTouchedRegionIds([]);
               }}
               onPointerLeave={() => {
                 setShapeBuilderHoverPt(null);
@@ -4997,8 +5558,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
                   patternUnits="userSpaceOnUse"
                   patternTransform="rotate(45)"
                 >
-                  <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(59,130,246,0.34)" strokeWidth="1.2" />
-                  <circle cx="4" cy="4" r="0.9" fill="rgba(59,130,246,0.45)" />
+                  <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(59,130,246,0.28)" strokeWidth="1.1" />
                 </pattern>
                 <pattern
                   id="creova-sb-mesh-unite"
@@ -5007,9 +5567,9 @@ export const DesignCanvasWorkspace: React.FC = () => {
                   patternUnits="userSpaceOnUse"
                   patternTransform="rotate(45)"
                 >
-                  <rect width="8" height="8" fill="rgba(59,130,246,0.22)" />
-                  <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(37,99,235,0.55)" strokeWidth="1.4" />
-                  <circle cx="4" cy="4" r="1.1" fill="rgba(37,99,235,0.65)" />
+                  <rect width="8" height="8" fill="rgba(59,130,246,0.24)" />
+                  <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(37,99,235,0.62)" strokeWidth="1.4" />
+                  <circle cx="4" cy="4" r="1.1" fill="rgba(37,99,235,0.72)" />
                 </pattern>
                 <pattern
                   id="creova-sb-mesh-subtract"
@@ -5018,44 +5578,83 @@ export const DesignCanvasWorkspace: React.FC = () => {
                   patternUnits="userSpaceOnUse"
                   patternTransform="rotate(45)"
                 >
-                  <rect width="8" height="8" fill="rgba(239,68,68,0.22)" />
-                  <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(220,38,38,0.55)" strokeWidth="1.4" />
-                  <circle cx="4" cy="4" r="1.1" fill="rgba(220,38,38,0.65)" />
+                  <rect width="8" height="8" fill="rgba(239,68,68,0.24)" />
+                  <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(220,38,38,0.62)" strokeWidth="1.4" />
+                  <circle cx="4" cy="4" r="1.1" fill="rgba(220,38,38,0.72)" />
                 </pattern>
+                {shapeBuilderScopeIds && shapeBuilderShapes.length >= 2 && (
+                  <mask id="creova-sb-focus-mask">
+                    <rect
+                      x={0}
+                      y={0}
+                      width={Math.max(1, viewportSize.width)}
+                      height={Math.max(1, viewportSize.height)}
+                      fill="white"
+                    />
+                    <g transform={`translate(${camera.panX}, ${camera.panY}) scale(${camera.zoom})`}>
+                      {shapeBuilderShapes.map((shape) => (
+                        <path key={`mask-${shape.id}`} d={shape.d} fill="black" />
+                      ))}
+                    </g>
+                  </mask>
+                )}
               </defs>
 
+              {shapeBuilderScopeIds && shapeBuilderShapes.length >= 2 && (
+                <rect
+                  x={0}
+                  y={0}
+                  width={Math.max(1, viewportSize.width)}
+                  height={Math.max(1, viewportSize.height)}
+                  fill="rgba(226, 232, 240, 0.56)"
+                  mask="url(#creova-sb-focus-mask)"
+                />
+              )}
+
               <g transform={`translate(${camera.panX}, ${camera.panY}) scale(${camera.zoom})`}>
+                {/* Hairline outlines (or fallback fill only if < 2 intersecting regions) */}
                 {shapeBuilderShapes.map((shape) => {
+                  const hasRegions = shapeBuilderArrangement.regions.length > 0;
                   const isTouched = shapeBuilderTouchedIds.includes(shape.id);
                   const isHovered = shapeBuilderHoveredId === shape.id;
-                  const active = isTouched || isHovered;
+                  const active = !hasRegions && (isTouched || isHovered);
                   const isSubtract = Boolean(shapeBuilderHoverPt?.alt) || shapeBuilderMode === 'subtract';
-                  const fillPattern = active
-                    ? isSubtract
-                      ? 'url(#creova-sb-mesh-subtract)'
-                      : 'url(#creova-sb-mesh-unite)'
-                    : 'url(#creova-sb-mesh)';
-                  const strokeColor = active
-                    ? isSubtract
-                      ? '#EF4444'
-                      : '#2563EB'
-                    : 'rgba(59,130,246,0.55)';
                   return (
                     <path
                       key={shape.id}
                       d={shape.d}
                       data-sb-shape={shape.id}
-                      fill={fillPattern}
-                      stroke={strokeColor}
-                      strokeWidth={(active ? 2 : 1.1) / camera.zoom}
+                      fill={
+                        hasRegions
+                          ? 'none'
+                          : active
+                          ? isSubtract
+                            ? 'url(#creova-sb-mesh-subtract)'
+                            : 'url(#creova-sb-mesh-unite)'
+                          : 'url(#creova-sb-mesh)'
+                      }
+                      stroke={
+                        hasRegions
+                          ? 'rgba(100,116,139,0.28)'
+                          : active
+                          ? isSubtract
+                            ? '#EF4444'
+                            : '#2563EB'
+                          : 'rgba(59,130,246,0.5)'
+                      }
+                      strokeWidth={(hasRegions ? 0.9 : active ? 2 : 1.1) / camera.zoom}
                     />
                   );
                 })}
 
+                {/* Focused Minimal Planar Region Mesh */}
                 {shapeBuilderArrangement.regions.map((reg) => {
-                  const isRegHovered =
+                  const isRegTouched = shapeBuilderTouchedRegionIds.includes(reg.id);
+                  const isRegHovered = Boolean(
                     shapeBuilderHoverPt &&
-                    isPointInsideShape(new Path(reg.d), shapeBuilderHoverPt.x, shapeBuilderHoverPt.y);
+                      isPointInRegionFast(reg, shapeBuilderHoverPt.x, shapeBuilderHoverPt.y)
+                  );
+                  const isHighlighted = isRegTouched || isRegHovered;
                   const isSubtract =
                     Boolean(shapeBuilderHoverPt?.alt) || shapeBuilderMode === 'subtract';
                   return (
@@ -5063,24 +5662,46 @@ export const DesignCanvasWorkspace: React.FC = () => {
                       key={reg.id}
                       d={reg.d}
                       data-sb-region={reg.id}
+                      data-sb-active={isHighlighted ? 'true' : undefined}
                       fill={
-                        isRegHovered
+                        isHighlighted
                           ? isSubtract
                             ? 'url(#creova-sb-mesh-subtract)'
                             : 'url(#creova-sb-mesh-unite)'
-                          : 'transparent'
+                          : 'rgba(255,255,255,0.06)'
                       }
                       stroke={
-                        isRegHovered
+                        isHighlighted
                           ? isSubtract
                             ? '#EF4444'
                             : '#2563EB'
-                          : 'rgba(59,130,246,0.35)'
+                          : 'rgba(129,116,217,0.42)'
                       }
-                      strokeWidth={(isRegHovered ? 2.2 : 0.8) / camera.zoom}
+                      strokeWidth={(isHighlighted ? 2.4 : 1.0) / camera.zoom}
                     />
                   );
                 })}
+
+                {shapeBuilderMarquee && (
+                  <rect
+                    x={Math.min(shapeBuilderMarquee.startX, shapeBuilderMarquee.curX)}
+                    y={Math.min(shapeBuilderMarquee.startY, shapeBuilderMarquee.curY)}
+                    width={Math.abs(shapeBuilderMarquee.curX - shapeBuilderMarquee.startX)}
+                    height={Math.abs(shapeBuilderMarquee.curY - shapeBuilderMarquee.startY)}
+                    fill={
+                      shapeBuilderHoverPt?.alt || shapeBuilderMode === 'subtract'
+                        ? 'rgba(239,68,68,0.12)'
+                        : 'rgba(37,99,235,0.12)'
+                    }
+                    stroke={
+                      shapeBuilderHoverPt?.alt || shapeBuilderMode === 'subtract'
+                        ? '#EF4444'
+                        : '#2563EB'
+                    }
+                    strokeWidth={1.6 / camera.zoom}
+                    strokeDasharray="5 4"
+                  />
+                )}
 
                 {shapeBuilderPath.length > 1 && (
                   <polyline
@@ -5607,7 +6228,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
             />
             <aside
               data-testid="canvas-inspector-drawer"
-              className="absolute right-0 top-0 bottom-0 z-40 w-[330px] max-w-[92%] shadow-2xl xl:static xl:w-80 xl:shadow-none xl:z-auto flex neu-surface rounded-3xl p-3.5 xl:p-4 flex-col gap-3.5 overflow-y-auto no-scrollbar shrink-0"
+              className="absolute inset-x-0 bottom-0 top-auto h-[62dvh] max-h-[82dvh] rounded-t-3xl rounded-b-none sm:inset-y-0 sm:left-auto sm:right-0 sm:h-auto sm:max-h-none sm:w-[330px] sm:max-w-[92%] sm:rounded-3xl z-40 shadow-2xl xl:static xl:w-80 xl:shadow-none xl:z-auto flex neu-surface p-3.5 xl:p-4 flex-col gap-3.5 overflow-y-auto no-scrollbar shrink-0"
             >
               <div className="flex items-center gap-2">
                 <div className="neu-inset-sm grid grid-cols-2 gap-1 rounded-2xl p-1 flex-1">
@@ -5798,12 +6419,12 @@ export const DesignCanvasWorkspace: React.FC = () => {
       </div>
 
       {/* Bottom Bar */}
-      <footer className="neu-surface-sm rounded-2xl px-3 sm:px-4 py-1.5 sm:py-2 flex flex-wrap items-center justify-between gap-2 sm:gap-3 shrink-0">
-        <div className="flex items-center gap-1.5 flex-wrap">
+      <footer className="neu-surface-sm rounded-2xl px-2 sm:px-4 py-1.5 sm:py-2 flex items-center justify-between gap-1.5 sm:gap-3 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 flex-1 min-w-0 overflow-x-auto no-scrollbar">
           <button
             type="button"
             onClick={() => setLeftPanelOpen((v) => !v)}
-            className="neu-btn rounded-xl p-1.5 cursor-pointer"
+            className="neu-btn rounded-xl p-1.5 shrink-0 cursor-pointer"
             title="Toggle tools panel"
           >
             <PanelLeftClose className="h-4 w-4" />
@@ -5811,7 +6432,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => updateSettings({showGrid: !settings.showGrid})}
-            className={`rounded-xl px-2.5 py-1.5 text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+            className={`rounded-xl px-2 sm:px-2.5 py-1.5 text-xs font-medium flex items-center gap-1 sm:gap-1.5 shrink-0 whitespace-nowrap cursor-pointer ${
               settings.showGrid ? 'neu-inset text-[var(--accent)]' : 'neu-btn'
             }`}
           >
@@ -5821,7 +6442,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => setShowRulers((r) => !r)}
-            className={`rounded-xl px-2.5 py-1.5 text-xs font-medium flex items-center gap-1 cursor-pointer ${
+            className={`rounded-xl px-2 sm:px-2.5 py-1.5 text-xs font-medium flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer ${
               showRulers ? 'neu-inset text-[var(--accent)]' : 'neu-btn'
             }`}
           >
@@ -5831,7 +6452,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => setShowMargins((m) => !m)}
-            className={`rounded-xl px-2.5 py-1.5 text-xs font-medium flex items-center gap-1 cursor-pointer ${
+            className={`rounded-xl px-2 sm:px-2.5 py-1.5 text-xs font-medium flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer ${
               showMargins ? 'neu-inset text-[var(--accent)]' : 'neu-btn'
             }`}
             title="Toggle 36px print bleed / safe margins"
@@ -5842,7 +6463,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => setSnapConfig((s) => ({...s, enabled: !s.enabled}))}
-            className={`rounded-xl px-2.5 py-1.5 text-xs font-medium flex items-center gap-1 cursor-pointer ${
+            className={`rounded-xl px-2 sm:px-2.5 py-1.5 text-xs font-medium flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer ${
               snapConfig.enabled ? 'neu-inset text-[var(--accent)]' : 'neu-btn'
             }`}
             title="Toggle Smart Snapping"
@@ -5853,7 +6474,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => void openVersionHistory()}
-            className="neu-btn rounded-xl px-2.5 py-1.5 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+            className="neu-btn rounded-xl px-2 sm:px-2.5 py-1.5 text-xs font-medium flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer"
             title="Document version history"
           >
             <History className="h-3.5 w-3.5" />
@@ -5862,7 +6483,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => setShortcutsOpen(true)}
-            className="neu-btn rounded-xl p-1.5 cursor-pointer"
+            className="neu-btn rounded-xl p-1.5 shrink-0 cursor-pointer"
             title="Keyboard shortcuts (?)"
             aria-label="Keyboard shortcuts"
           >
@@ -5871,104 +6492,104 @@ export const DesignCanvasWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => setRightPanelOpen((v) => !v)}
-            className="inline-flex neu-btn rounded-xl p-1.5 cursor-pointer"
+            className="inline-flex neu-btn rounded-xl p-1.5 shrink-0 cursor-pointer"
             title="Toggle inspector panel"
           >
             <PanelRightClose className="h-4 w-4" />
           </button>
-        </div>
 
-        {/* Zoom + Preset Switcher */}
-        <div className="flex items-center gap-2 relative">
-          <button
-            type="button"
-            onClick={() => zoomAtClientPoint(cameraRef.current.zoom / 1.2)}
-            className="neu-btn rounded-xl p-1.5 cursor-pointer"
-            aria-label="Zoom out"
-          >
-            <ZoomOut className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setZoomMenuOpen((v) => !v);
-            }}
-            data-testid="canvas-zoom-indicator"
-            className="neu-inset-sm rounded-xl px-2.5 py-1 font-mono-tabular text-xs font-semibold w-16 text-center cursor-pointer hover:text-[var(--accent)]"
-            title="Zoom presets & Fit options"
-          >
-            {Math.round(camera.zoom * 100)}%
-          </button>
-          <button
-            type="button"
-            onClick={() => zoomAtClientPoint(cameraRef.current.zoom * 1.2)}
-            className="neu-btn rounded-xl p-1.5 cursor-pointer"
-            aria-label="Zoom in"
-          >
-            <ZoomIn className="h-3.5 w-3.5" />
-          </button>
-
-          {zoomMenuOpen && (
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="fixed bottom-16 left-1/2 -translate-x-1/2 z-50 neu-surface rounded-2xl p-2 w-48 space-y-1 shadow-xl"
+          {/* Zoom + Preset Switcher (inside scrollable left-mid group on mobile) */}
+          <div className="flex items-center gap-1 sm:gap-2 relative shrink-0 pl-1 sm:ml-auto">
+            <button
+              type="button"
+              onClick={() => zoomAtClientPoint(cameraRef.current.zoom / 1.2)}
+              className="neu-btn rounded-xl p-1.5 cursor-pointer"
+              aria-label="Zoom out"
             >
-              <button
-                type="button"
-                onClick={() => {
-                  fitArtboardToViewport();
-                  setZoomMenuOpen(false);
-                }}
-                className="w-full text-left rounded-xl px-3 py-1.5 text-xs hover:bg-[var(--accent-soft)] cursor-pointer flex justify-between"
+              <ZoomOut className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setZoomMenuOpen((v) => !v);
+              }}
+              data-testid="canvas-zoom-indicator"
+              className="neu-inset-sm rounded-xl px-2 sm:px-2.5 py-1 font-mono-tabular text-xs font-semibold w-14 sm:w-16 text-center cursor-pointer hover:text-[var(--accent)]"
+              title="Zoom presets & Fit options"
+            >
+              {Math.round(camera.zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => zoomAtClientPoint(cameraRef.current.zoom * 1.2)}
+              className="neu-btn rounded-xl p-1.5 cursor-pointer"
+              aria-label="Zoom in"
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+            </button>
+
+            {zoomMenuOpen && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="fixed bottom-16 left-1/2 -translate-x-1/2 z-50 neu-surface rounded-2xl p-2 w-48 space-y-1 shadow-xl"
               >
-                <span>Fit Artboard</span>
-                <span className="font-mono-tabular text-[10px] text-[var(--text-muted)]">Shift+1</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  fitAllArtboardsToViewport();
-                  setZoomMenuOpen(false);
-                }}
-                className="w-full text-left rounded-xl px-3 py-1.5 text-xs hover:bg-[var(--accent-soft)] cursor-pointer flex justify-between"
-              >
-                <span>Fit All</span>
-                <span className="font-mono-tabular text-[10px] text-[var(--text-muted)]">Ctrl+1</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  fitSelectionToViewport();
-                  setZoomMenuOpen(false);
-                }}
-                className="w-full text-left rounded-xl px-3 py-1.5 text-xs hover:bg-[var(--accent-soft)] cursor-pointer flex justify-between"
-              >
-                <span>Fit Selection</span>
-                <span className="font-mono-tabular text-[10px] text-[var(--text-muted)]">Ctrl+2</span>
-              </button>
-              <div className="border-t border-[var(--border-hairline)] my-1" />
-              {[0.5, 1, 2].map((z) => (
                 <button
-                  key={z}
                   type="button"
                   onClick={() => {
-                    zoomAtClientPoint(z);
+                    fitArtboardToViewport();
                     setZoomMenuOpen(false);
                   }}
-                  className="w-full text-left rounded-xl px-3 py-1 text-xs hover:bg-[var(--accent-soft)] cursor-pointer flex justify-between"
+                  className="w-full text-left rounded-xl px-3 py-1.5 text-xs hover:bg-[var(--accent-soft)] cursor-pointer flex justify-between"
                 >
-                  <span>{Math.round(z * 100)}%</span>
-                  {z === 1 && (
-                    <span className="font-mono-tabular text-[10px] text-[var(--text-muted)]">Ctrl+0</span>
-                  )}
+                  <span>Fit Artboard</span>
+                  <span className="font-mono-tabular text-[10px] text-[var(--text-muted)]">Shift+1</span>
                 </button>
-              ))}
-            </div>
-          )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    fitAllArtboardsToViewport();
+                    setZoomMenuOpen(false);
+                  }}
+                  className="w-full text-left rounded-xl px-3 py-1.5 text-xs hover:bg-[var(--accent-soft)] cursor-pointer flex justify-between"
+                >
+                  <span>Fit All</span>
+                  <span className="font-mono-tabular text-[10px] text-[var(--text-muted)]">Ctrl+1</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    fitSelectionToViewport();
+                    setZoomMenuOpen(false);
+                  }}
+                  className="w-full text-left rounded-xl px-3 py-1.5 text-xs hover:bg-[var(--accent-soft)] cursor-pointer flex justify-between"
+                >
+                  <span>Fit Selection</span>
+                  <span className="font-mono-tabular text-[10px] text-[var(--text-muted)]">Ctrl+2</span>
+                </button>
+                <div className="border-t border-[var(--border-hairline)] my-1" />
+                {[0.5, 1, 2].map((z) => (
+                  <button
+                    key={z}
+                    type="button"
+                    onClick={() => {
+                      zoomAtClientPoint(z);
+                      setZoomMenuOpen(false);
+                    }}
+                    className="w-full text-left rounded-xl px-3 py-1 text-xs hover:bg-[var(--accent-soft)] cursor-pointer flex justify-between"
+                  >
+                    <span>{Math.round(z * 100)}%</span>
+                    {z === 1 && (
+                      <span className="font-mono-tabular text-[10px] text-[var(--text-muted)]">Ctrl+0</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={() =>
@@ -5976,7 +6597,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
                 addToast({type: 'success', title: 'Saved locally'})
               )
             }
-            className="neu-btn flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold cursor-pointer"
+            className="neu-btn flex items-center gap-1.5 rounded-xl px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap"
           >
             <Save className="h-3.5 w-3.5" />
             <span>Save</span>
@@ -5984,7 +6605,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => setExportOpen(true)}
-            className="neu-btn-accent flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-semibold cursor-pointer"
+            className="neu-btn-accent flex items-center gap-1.5 rounded-xl px-2.5 sm:px-4 py-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap"
           >
             <Download className="h-3.5 w-3.5" />
             <span>Export</span>
@@ -5996,10 +6617,10 @@ export const DesignCanvasWorkspace: React.FC = () => {
       {contextMenu && (
         <div
           style={{
-            top: Math.min(contextMenu.y, Math.max(12, window.innerHeight - 320)),
-            left: Math.min(contextMenu.x, Math.max(12, window.innerWidth - 300)),
+            top: Math.max(12, Math.min(contextMenu.y, window.innerHeight - 320)),
+            left: Math.max(12, Math.min(contextMenu.x, window.innerWidth - 268)),
           }}
-          className="fixed z-50 neu-surface rounded-2xl p-2 w-64 space-y-0.5 shadow-xl"
+          className="fixed z-50 neu-surface rounded-2xl p-2 w-64 max-w-[calc(100vw-24px)] max-h-[72dvh] overflow-y-auto space-y-0.5 shadow-xl"
           data-testid="canvas-context-menu"
           onPointerDown={(e) => e.stopPropagation()}
         >

@@ -1120,7 +1120,69 @@ describe('CREOVA Multi-Touch Pinch & Pan Gesture Engine', () => {
   });
 });
 
+import {constrainAxisMove, constrainDrawEndpoint} from '../utils/vectorEngine';
 
+describe('CREOVA Precision Shift Draw, Axis-Locked Copy & Boolean Corner Reduction', () => {
+  it('constrains Shift drawing to exact 1:1 squares across all 4 quadrants and 45deg for lines', () => {
+    const q1 = constrainDrawEndpoint(100, 100, 260, 140, true, false);
+    expect(q1.constrained).toBe(true);
+    expect(q1.x).toBe(260);
+    expect(q1.y).toBe(260);
 
+    const q3 = constrainDrawEndpoint(200, 200, 140, 80, true, false);
+    expect(q3.x).toBe(80);
+    expect(q3.y).toBe(80);
 
+    const lin = constrainDrawEndpoint(100, 100, 200, 118, true, true);
+    expect(lin.y).toBeCloseTo(100, 4);
+    expect(Math.hypot(lin.x - 100, lin.y - 100)).toBeCloseTo(Math.hypot(100, 18), 4);
 
+    const free = constrainDrawEndpoint(100, 100, 230, 145, false, false);
+    expect(free).toEqual({x: 230, y: 145, constrained: false});
+  });
+
+  it('constrains drag offsets cleanly to horizontal, vertical, and 45deg diagonal axes', () => {
+    const horiz = constrainAxisMove(120, 18);
+    expect(horiz).toEqual({dx: 120, dy: 0, axis: 'x'});
+
+    const vert = constrainAxisMove(-12, 150);
+    expect(vert).toEqual({dx: 0, dy: 150, axis: 'y'});
+
+    const diag = constrainAxisMove(90, -110);
+    expect(diag).toEqual({dx: 100, dy: -100, axis: 'diag'});
+  });
+
+  it('keeps straight Boolean intersections minimal and reconstructs smooth cubic Beziers for circles', () => {
+    const r1 = new FabricRect({originX: 'left', originY: 'top', left: 0, top: 0, width: 140, height: 140});
+    const r2 = new FabricRect({originX: 'left', originY: 'top', left: 60, top: 40, width: 140, height: 140});
+    const interRect = computeAdvancedBoolean([r1, r2], 'intersect');
+    expect(interRect).toHaveLength(1);
+    expect(interRect[0].path.length).toBeLessThanOrEqual(7);
+
+    const subRect = computeAdvancedBoolean([r1, r2], 'subtract');
+    expect(subRect).toHaveLength(1);
+    expect(subRect[0].path.length).toBeLessThanOrEqual(9);
+
+    const c1 = new Circle({originX: 'left', originY: 'top', left: 40, top: 40, radius: 60});
+    const c2 = new Circle({originX: 'left', originY: 'top', left: 95, top: 40, radius: 60});
+    const subCircle = computeAdvancedBoolean([c1, c2], 'subtract');
+    expect(subCircle).toHaveLength(1);
+    expect(subCircle[0].path.some((cmd) => cmd[0] === 'C')).toBe(true);
+    expect(subCircle[0].path.length).toBeLessThanOrEqual(14);
+
+    // Larger canvas-zoomed circles (~95px and ~260px radii) must also fit smooth cubic arcs cleanly
+    const big1 = new Circle({originX: 'left', originY: 'top', left: 100, top: 100, radius: 95});
+    const big2 = new Circle({originX: 'left', originY: 'top', left: 190, top: 100, radius: 95});
+    const bigSub = computeAdvancedBoolean([big1, big2], 'subtract');
+    expect(bigSub).toHaveLength(1);
+    expect(bigSub[0].path.some((cmd) => cmd[0] === 'C')).toBe(true);
+    expect(bigSub[0].path.length).toBeLessThanOrEqual(12);
+
+    const huge1 = new Circle({originX: 'left', originY: 'top', left: 50, top: 50, radius: 260});
+    const huge2 = new Circle({originX: 'left', originY: 'top', left: 300, top: 50, radius: 260});
+    const hugeInter = computeAdvancedBoolean([huge1, huge2], 'intersect');
+    expect(hugeInter).toHaveLength(1);
+    expect(hugeInter[0].path.some((cmd) => cmd[0] === 'C')).toBe(true);
+    expect(hugeInter[0].path.length).toBeLessThanOrEqual(12);
+  });
+});

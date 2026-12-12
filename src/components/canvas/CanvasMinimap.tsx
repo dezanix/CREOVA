@@ -24,7 +24,9 @@ export const CanvasMinimap: React.FC<CanvasMinimapProps> = ({
   viewportSize,
   onPanToWorldPoint,
 }) => {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth < 640
+  );
   const svgRef = useRef<SVGSVGElement | null>(null);
   const draggingRef = useRef(false);
 

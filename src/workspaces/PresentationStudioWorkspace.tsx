@@ -1022,8 +1022,8 @@ export const PresentationStudioWorkspace: React.FC = () => {
       className={`flex flex-col ${
         editorFullscreen
           ? 'fixed inset-0 z-40 bg-[var(--bg-canvas)] p-2.5 sm:p-3'
-          : 'h-[calc(100dvh-8.75rem)] md:h-[calc(100dvh-5.35rem)] xl:h-[calc(100dvh-6.2rem)]'
-      } gap-2 overflow-hidden`}
+          : 'h-[calc(100dvh-4.35rem)] md:h-[calc(100dvh-5.35rem)] xl:h-[calc(100dvh-6.2rem)]'
+      } gap-1.5 sm:gap-2 overflow-hidden`}
     >
       {/* 1. TOP NAVIGATION & DOCUMENT TOOLBAR */}
       <header className="neu-surface rounded-2xl px-2.5 sm:px-3.5 py-1.5 xl:py-2 flex flex-col xl:flex-row xl:flex-wrap xl:items-center justify-between gap-1.5 xl:gap-2 shrink-0">
@@ -1188,7 +1188,7 @@ export const PresentationStudioWorkspace: React.FC = () => {
 
                 <div className="space-y-1">
                   <div className="text-[10px] font-semibold text-[var(--text-muted)]">Shapes, Arrows &amp; Flowcharts</div>
-                  <div className="grid grid-cols-4 gap-1.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                     {(
                       [
                         ['rect', 'Rectangle'],
@@ -1223,7 +1223,7 @@ export const PresentationStudioWorkspace: React.FC = () => {
 
                 <div className="space-y-1">
                   <div className="text-[10px] font-semibold text-[var(--text-muted)]">SmartArt Diagrams</div>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                     {(
                       [
                         ['process', 'Process Steps', ['Discover', 'Design', 'Launch']],
@@ -1248,7 +1248,7 @@ export const PresentationStudioWorkspace: React.FC = () => {
 
                 <div className="space-y-1">
                   <div className="text-[10px] font-semibold text-[var(--text-muted)]">Stickers &amp; Vector Icons</div>
-                  <div className="grid grid-cols-6 gap-1.5">
+                  <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5">
                     {SLIDE_STICKER_SVGS.map((stk) => (
                       <button
                         key={stk.id}
@@ -1790,7 +1790,9 @@ export const PresentationStudioWorkspace: React.FC = () => {
                   setLeftOpen(true);
                   setRightOpen(false);
                 }}
-                className="absolute left-3 top-3 neu-btn rounded-xl px-2.5 py-1.5 text-xs font-semibold flex items-center gap-1 z-30 cursor-pointer"
+                className={`absolute ${
+                  showRulers ? 'left-7 top-7' : 'left-3 top-3'
+                } neu-btn rounded-xl px-2.5 py-1.5 text-xs font-semibold flex items-center gap-1 z-30 cursor-pointer`}
                 title="Show Slides Panel"
               >
                 <ChevronDown className="h-3.5 w-3.5 -rotate-90" />
@@ -1805,7 +1807,9 @@ export const PresentationStudioWorkspace: React.FC = () => {
                   setRightOpen(true);
                   setLeftOpen(false);
                 }}
-                className="absolute right-3 top-3 neu-btn rounded-xl px-2.5 py-1.5 text-xs font-semibold flex items-center gap-1 z-30 cursor-pointer"
+                className={`absolute ${
+                  showRulers ? 'right-3 top-7' : 'right-3 top-3'
+                } neu-btn rounded-xl px-2.5 py-1.5 text-xs font-semibold flex items-center gap-1 z-30 cursor-pointer`}
                 title="Show Format & Properties Panel"
               >
                 <span>Format</span>
@@ -1843,21 +1847,22 @@ export const PresentationStudioWorkspace: React.FC = () => {
             />
           </div>
 
-          <div className="neu-surface-sm rounded-2xl px-3.5 py-2 flex items-center gap-3 shrink-0">
+          <div className="neu-surface-sm rounded-2xl px-2.5 sm:px-3.5 py-1.5 sm:py-2 flex items-center gap-2 sm:gap-3 shrink-0">
             <span className="text-[11px] font-semibold text-[var(--text-secondary)] shrink-0">
-              Speaker Notes
+              <span className="sm:hidden">Notes</span>
+              <span className="hidden sm:inline">Speaker Notes</span>
             </span>
             <input
               type="text"
               value={activeSlide.notes}
               onChange={(e) => updateActiveSlide({notes: e.target.value})}
               placeholder="Write presenter talking points..."
-              className="neu-inset-sm flex-1 rounded-xl px-3 py-1.5 text-xs outline-none"
+              className="neu-inset-sm flex-1 min-w-0 rounded-xl px-2.5 sm:px-3 py-1.5 text-xs outline-none"
             />
           </div>
         </section>
 
-        {/* Right Contextual Inspector (inline on xl+, slide-over drawer on tablet/mobile) */}
+        {/* Right Contextual Inspector (inline on xl+, slide-over drawer on tablet, bottom sheet on mobile) */}
         {rightOpen && (
           <>
             <div
@@ -1867,7 +1872,7 @@ export const PresentationStudioWorkspace: React.FC = () => {
             <aside
               data-testid="slide-inspector-drawer"
               style={{'--ps-right-w': `${rightWidth}px`} as React.CSSProperties}
-              className="neu-surface rounded-2xl p-3 flex flex-col gap-3 shrink-0 min-h-0 absolute right-0 top-0 bottom-0 z-40 w-[308px] max-w-[88%] shadow-2xl xl:static xl:z-auto xl:shadow-none xl:w-[var(--ps-right-w)]"
+              className="neu-surface p-3 flex flex-col gap-3 shrink-0 min-h-0 absolute inset-x-0 bottom-0 top-auto h-[58dvh] max-h-[82dvh] rounded-t-3xl rounded-b-2xl sm:inset-y-0 sm:left-auto sm:right-0 sm:h-auto sm:max-h-none sm:w-[308px] sm:max-w-[88%] sm:rounded-2xl z-40 shadow-2xl xl:static xl:z-auto xl:shadow-none xl:w-[var(--ps-right-w)]"
             >
               <div
                 title="Drag to resize right inspector"
