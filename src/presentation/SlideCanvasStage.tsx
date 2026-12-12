@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import type {PresentationSlide, SlideElement} from '../types/creova';
 import {SlideObjectRenderer} from './SlideObjectRenderer';
+import {useViewportTouchGestures} from '../hooks/useViewportTouchGestures';
 
 export type SlideCanvasTool =
   | 'select'
@@ -127,6 +128,46 @@ export const SlideCanvasStage: React.FC<SlideCanvasStageProps> = ({
   const [ctxMenu, setCtxMenu] = useState<{x: number; y: number} | null>(null);
   const [isPanning, setIsPanning] = useState(false);
 
+  const cameraRef = useRef(camera);
+  cameraRef.current = camera;
+  const elementsRef = useRef<SlideElement[]>([]);
+  const selectedIdsRef = useRef(selectedIds);
+  selectedIdsRef.current = selectedIds;
+  const activePointerAbortRef = useRef<(() => void) | null>(null);
+
+  const {isMultiTouchActive} = useViewportTouchGestures({
+    viewportRef,
+    getCamera: () => cameraRef.current,
+    onCameraChange: (next) => onChangeCamera(next),
+    minZoom: 0.3,
+    maxZoom: 2.6,
+    onLongPress: ({clientX, clientY, target}) => {
+      const targetEl = (target as HTMLElement | null)?.closest('[data-slide-element]');
+      const elId = targetEl?.getAttribute('data-slide-element') || null;
+      if (elId && !selectedIdsRef.current.includes(elId)) {
+        const hit = elementsRef.current.find((item) => item.id === elId);
+        if (hit) {
+          const grouped = hit.groupId
+            ? elementsRef.current.filter((other) => other.groupId === hit.groupId).map((o) => o.id)
+            : [hit.id];
+          onSelectIds(grouped);
+        }
+      }
+      setCtxMenu({x: clientX, y: clientY});
+    },
+    onMultiTouchStart: () => {
+      activePointerAbortRef.current?.();
+      activePointerAbortRef.current = null;
+      setMarquee(null);
+      setDrawBox(null);
+      setZoomBox(null);
+      setIsPanning(false);
+      setSmartGuideLines({x: [], y: []});
+      setSpacingGaps([]);
+      setTransformHud(null);
+    },
+  });
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Alt') setAltPressed(true);
@@ -162,6 +203,7 @@ export const SlideCanvasStage: React.FC<SlideCanvasStageProps> = ({
     () => [...(slide.elements ?? [])].sort((a, b) => a.zIndex - b.zIndex),
     [slide.elements]
   );
+  elementsRef.current = elements;
 
   // Measure viewport dimensions for minimap & wheel/toolbar positioning
   useEffect(() => {
@@ -235,16 +277,19 @@ export const SlideCanvasStage: React.FC<SlideCanvasStageProps> = ({
         panY: origPanY + (ev.clientY - startY),
       });
     };
-    const onUp = () => {
+    const cleanup = () => {
       setIsPanning(false);
       window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointerup', cleanup);
+      if (activePointerAbortRef.current === cleanup) activePointerAbortRef.current = null;
     };
+    activePointerAbortRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointerup', cleanup);
   };
 
   const startDrag = (e: React.PointerEvent, el: SlideElement) => {
+    if (!e.isPrimary || isMultiTouchActive()) return;
     if (e.button === 2) {
       e.stopPropagation();
       return;
@@ -405,17 +450,19 @@ export const SlideCanvasStage: React.FC<SlideCanvasStageProps> = ({
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      if (activePointerAbortRef.current === onUp) activePointerAbortRef.current = null;
       setSmartGuideLines({x: [], y: []});
       setSpacingGaps([]);
       setTransformHud(null);
     };
 
+    activePointerAbortRef.current = onUp;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
   };
 
   const startResize = (e: React.PointerEvent, el: SlideElement, dir: HandleDir) => {
-    if (el.locked) return;
+    if (el.locked || !e.isPrimary || isMultiTouchActive()) return;
     e.stopPropagation();
     const startPt = toSlideCoords(e.clientX, e.clientY);
     const orig = {x: el.x, y: el.y, w: el.w, h: el.h};
@@ -483,7 +530,7 @@ export const SlideCanvasStage: React.FC<SlideCanvasStageProps> = ({
   };
 
   const startRotate = (e: React.PointerEvent, el: SlideElement) => {
-    if (el.locked) return;
+    if (el.locked || !e.isPrimary || isMultiTouchActive()) return;
     e.stopPropagation();
     const cx = el.x + el.w / 2;
     const cy = el.y + el.h / 2;
@@ -556,6 +603,7 @@ export const SlideCanvasStage: React.FC<SlideCanvasStageProps> = ({
   };
 
   const handleViewportPointerDown = (e: React.PointerEvent) => {
+    if (!e.isPrimary || isMultiTouchActive()) return;
     setCtxMenu(null);
     if (e.button === 2) return;
     if (spacePressed || activeTool === 'pan' || e.button === 1) {
@@ -670,9 +718,19 @@ export const SlideCanvasStage: React.FC<SlideCanvasStageProps> = ({
       setMarquee({x1: start.x, y1: start.y, x2: pt.x, y2: pt.y});
     };
 
-    const onUp = (ev: PointerEvent) => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      if (activePointerAbortRef.current === abort) activePointerAbortRef.current = null;
+    };
+
+    const abort = () => {
+      cleanup();
+      setMarquee(null);
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      cleanup();
       const end = toSlideCoords(ev.clientX, ev.clientY);
       setMarquee(null);
       const minX = Math.min(start.x, end.x);
@@ -694,6 +752,7 @@ export const SlideCanvasStage: React.FC<SlideCanvasStageProps> = ({
       }
     };
 
+    activePointerAbortRef.current = abort;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
   };
@@ -734,7 +793,7 @@ export const SlideCanvasStage: React.FC<SlideCanvasStageProps> = ({
         e.preventDefault();
         if (e.dataTransfer.files?.length) onDropImageFiles(e.dataTransfer.files);
       }}
-      className="relative h-full w-full select-none overflow-hidden"
+      className="relative h-full w-full select-none overflow-hidden touch-none"
       style={{
         cursor:
           spacePressed || activeTool === 'pan'
@@ -970,7 +1029,7 @@ export const SlideCanvasStage: React.FC<SlideCanvasStageProps> = ({
                   <div
                     onPointerDown={(e) => startRotate(e, el)}
                     title="Rotate (Hold Shift for 15° steps)"
-                    className="absolute -top-7 left-1/2 -translate-x-1/2 h-3.5 w-3.5 rounded-full bg-white border-2 border-[#7EA8FF] cursor-grab shadow"
+                    className="absolute -top-7 left-1/2 -translate-x-1/2 h-4 w-4 xl:h-3.5 xl:w-3.5 rounded-full bg-white border-2 border-[#7EA8FF] cursor-grab shadow after:content-[''] after:absolute after:-inset-2.5"
                   />
                   <div className="pointer-events-none absolute -top-3.5 left-1/2 -translate-x-1/2 w-0.5 h-3.5 bg-[#7EA8FF]" />
 
@@ -990,7 +1049,7 @@ export const SlideCanvasStage: React.FC<SlideCanvasStageProps> = ({
                     <div
                       key={h.dir}
                       onPointerDown={(e) => startResize(e, el, h.dir)}
-                      className={`absolute h-3 w-3 rounded-xs bg-white border-2 border-[#7EA8FF] shadow-sm ${h.cls}`}
+                      className={`absolute h-3.5 w-3.5 xl:h-3 xl:w-3 rounded-xs bg-white border-2 border-[#7EA8FF] shadow-sm after:content-[''] after:absolute after:-inset-2.5 ${h.cls}`}
                     />
                   ))}
                 </>
@@ -1148,7 +1207,7 @@ export const SlideCanvasStage: React.FC<SlideCanvasStageProps> = ({
       <div
         onPointerDown={(e) => e.stopPropagation()}
         data-testid="slide-canvas-tool-dock"
-        className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 neu-surface-sm rounded-2xl px-2 py-1.5 flex items-center gap-1 shadow-lg"
+        className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 neu-surface-sm rounded-2xl px-2 py-1.5 flex items-center gap-1 shadow-lg max-w-[calc(100%-1.5rem)] overflow-x-auto no-scrollbar"
       >
         {stageTools.map((tool) => {
           const Icon = tool.icon;
@@ -1161,7 +1220,7 @@ export const SlideCanvasStage: React.FC<SlideCanvasStageProps> = ({
               title={tool.title}
               aria-label={tool.title}
               data-testid={`slide-tool-${tool.id}`}
-              className={`rounded-xl p-1.5 transition cursor-pointer ${
+              className={`rounded-xl p-1.5 min-h-[36px] min-w-[36px] xl:min-h-0 xl:min-w-0 flex items-center justify-center shrink-0 transition cursor-pointer ${
                 isActive ? 'neu-inset-sm text-[var(--accent)]' : 'hover:bg-[var(--accent-soft)]'
               }`}
             >
@@ -1169,14 +1228,14 @@ export const SlideCanvasStage: React.FC<SlideCanvasStageProps> = ({
             </button>
           );
         })}
-        <div className="h-4 w-px bg-[var(--border-hairline)] mx-0.5" />
+        <div className="h-4 w-px bg-[var(--border-hairline)] mx-0.5 shrink-0" />
         <button
           type="button"
           onClick={onFitSlide}
           title="Fit Slide to Viewport (Ctrl+0)"
           aria-label="Fit Slide to Viewport"
           data-testid="slide-tool-fit"
-          className="rounded-xl p-1.5 transition cursor-pointer hover:bg-[var(--accent-soft)]"
+          className="rounded-xl p-1.5 min-h-[36px] min-w-[36px] xl:min-h-0 xl:min-w-0 flex items-center justify-center shrink-0 transition cursor-pointer hover:bg-[var(--accent-soft)]"
         >
           <Maximize2 className="h-3.5 w-3.5" />
         </button>
@@ -1185,7 +1244,7 @@ export const SlideCanvasStage: React.FC<SlideCanvasStageProps> = ({
             type="button"
             onClick={() => onChangeGuides([])}
             title="Clear custom ruler guides"
-            className="neu-btn rounded-xl px-2 py-1 text-[10px] font-semibold cursor-pointer ml-1"
+            className="neu-btn rounded-xl px-2 py-1 text-[10px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ml-1"
           >
             Clear Guides
           </button>

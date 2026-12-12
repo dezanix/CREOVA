@@ -31,6 +31,11 @@ import {
   deriveShadowColors,
 } from '../utils/shadow';
 import {formatBytes, sanitizeSvgContent, validateBackupBundle} from '../utils/sanitize';
+import {
+  computePinchCamera,
+  createPinchSnapshot,
+  measureTouchPair,
+} from '../utils/touchGestureEngine';
 
 describe('CREOVA Color Engine', () => {
   it('normalizes 3-digit and 6-digit hex strings', () => {
@@ -1028,6 +1033,93 @@ describe('CREOVA Direct Multi-Corner, Node Model, Planar Booleans & Vector Appea
     expect(smoothPts[0].y).toBeCloseTo(beforePts[0].y, 1);
   });
 });
+
+describe('CREOVA Multi-Touch Pinch & Pan Gesture Engine', () => {
+  it('measures clamped pair distance and viewport-relative midpoint accurately', () => {
+    const pair = measureTouchPair(
+      {clientX: 200, clientY: 300},
+      {clientX: 260, clientY: 380},
+      {left: 100, top: 50}
+    );
+    expect(pair.dist).toBeCloseTo(100, 5);
+    expect(pair.midX).toBeCloseTo(130, 5);
+    expect(pair.midY).toBeCloseTo(290, 5);
+
+    const collapsed = measureTouchPair(
+      {clientX: 150, clientY: 150},
+      {clientX: 152, clientY: 151},
+      {left: 0, top: 0}
+    );
+    expect(collapsed.dist).toBe(10);
+  });
+
+  it('zooms around the pinch midpoint while preserving the world coordinate beneath the fingers', () => {
+    const rect = {left: 100, top: 80};
+    const startCamera = {zoom: 1.5, panX: -40, panY: 20};
+    // Finger 1 & 2 separated by 80px around client (400, 320) -> viewport (300, 240)
+    const snap = createPinchSnapshot(
+      {clientX: 360, clientY: 320},
+      {clientX: 440, clientY: 320},
+      rect,
+      startCamera
+    );
+
+    const worldXBefore = (snap.startMidX - startCamera.panX) / startCamera.zoom;
+    const worldYBefore = (snap.startMidY - startCamera.panY) / startCamera.zoom;
+
+    // Pinch out to 2x separation (160px) at the same midpoint
+    const curPair = measureTouchPair(
+      {clientX: 320, clientY: 320},
+      {clientX: 480, clientY: 320},
+      rect
+    );
+    const nextCam = computePinchCamera(snap, curPair, 0.1, 6);
+    expect(nextCam.zoom).toBeCloseTo(3.0, 4);
+
+    const worldXAfter = (curPair.midX - nextCam.panX) / nextCam.zoom;
+    const worldYAfter = (curPair.midY - nextCam.panY) / nextCam.zoom;
+    expect(worldXAfter).toBeCloseTo(worldXBefore, 5);
+    expect(worldYAfter).toBeCloseTo(worldYBefore, 5);
+  });
+
+  it('pans cleanly when two fingers move together at constant separation and clamps zoom bounds', () => {
+    const rect = {left: 0, top: 0};
+    const startCamera = {zoom: 1.2, panX: 100, panY: 50};
+    const snap = createPinchSnapshot(
+      {clientX: 200, clientY: 200},
+      {clientX: 300, clientY: 200},
+      rect,
+      startCamera
+    );
+
+    // Pure two-finger pan (+75px X, -40px Y), separation unchanged (100px)
+    const pannedPair = measureTouchPair(
+      {clientX: 275, clientY: 160},
+      {clientX: 375, clientY: 160},
+      rect
+    );
+    const pannedCam = computePinchCamera(snap, pannedPair, 0.3, 2.6);
+    expect(pannedCam.zoom).toBeCloseTo(1.2, 5);
+    expect(pannedCam.panX).toBeCloseTo(175, 5);
+    expect(pannedCam.panY).toBeCloseTo(10, 5);
+
+    // Combined extreme pinch-out clamps at maxZoom (2.6) and extreme pinch-in clamps at minZoom (0.3)
+    const maxPair = measureTouchPair(
+      {clientX: 0, clientY: 200},
+      {clientX: 800, clientY: 200},
+      rect
+    );
+    expect(computePinchCamera(snap, maxPair, 0.3, 2.6).zoom).toBe(2.6);
+
+    const minPair = measureTouchPair(
+      {clientX: 245, clientY: 200},
+      {clientX: 255, clientY: 200},
+      rect
+    );
+    expect(computePinchCamera(snap, minPair, 0.3, 2.6).zoom).toBe(0.3);
+  });
+});
+
 
 
 

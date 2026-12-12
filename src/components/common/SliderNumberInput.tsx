@@ -91,6 +91,7 @@ export const SliderNumberInput: React.FC<SliderNumberInputProps> = ({
         >
           <input
             type="number"
+            inputMode="decimal"
             step="any"
             min={hardMin}
             max={hardMax}

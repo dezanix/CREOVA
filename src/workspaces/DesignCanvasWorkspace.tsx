@@ -104,10 +104,13 @@ import {
   computeFitCamera,
   findContainingOrNearestArtboard,
   getNextArtboardSlot,
+  MAX_CANVAS_ZOOM,
+  MIN_CANVAS_ZOOM,
   normalizeArtboardPositions,
   screenToWorld,
   zoomCameraAtPoint,
 } from '../utils/canvasViewportEngine';
+import {useViewportTouchGestures} from '../hooks/useViewportTouchGestures';
 import {
   computeSmartSnap,
   DEFAULT_SNAP_CONFIG,
@@ -227,7 +230,8 @@ const ILLUSTRATOR_SELECTION_CHROME = {
   cornerColor: 'rgba(255, 255, 255, 0.92)',
   cornerStrokeColor: '#7EA8FF',
   cornerStyle: 'rect' as const,
-  cornerSize: 8,
+  cornerSize: 9,
+  touchCornerSize: 28,
   transparentCorners: false,
   padding: 0,
 };
@@ -363,7 +367,9 @@ export const DesignCanvasWorkspace: React.FC = () => {
   const [leftPanelOpen, setLeftPanelOpen] = useState(true);
   const [drawerTab, setDrawerTab] = useState<LeftDrawerTab>(null);
   const [elementCat, setElementCat] = useState<'All' | VectorGraphicPreset['category']>('All');
-  const [rightPanelOpen, setRightPanelOpen] = useState(true);
+  const [rightPanelOpen, setRightPanelOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
+  );
   const [exportOpen, setExportOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [dbHistory, setDbHistory] = useState<HistoryEntry[]>([]);
@@ -378,6 +384,8 @@ export const DesignCanvasWorkspace: React.FC = () => {
   const [curvaturePoints, setCurvaturePoints] = useState<Array<{x: number; y: number}>>([]);
   const [pendingPreset, setPendingPreset] = useState<VectorGraphicPreset | null>(null);
   const [shapesMenuOpen, setShapesMenuOpen] = useState(false);
+  const [shapesMenuPos, setShapesMenuPos] = useState<{top: number; left: number}>({top: 220, left: 84});
+  const shapesBtnRef = useRef<HTMLButtonElement | null>(null);
   const [lastShapeKind, setLastShapeKind] = useState<DrawShapeKind>('rect');
   const [drawBox, setDrawBox] = useState<{
     startX: number;
@@ -575,6 +583,60 @@ export const DesignCanvasWorkspace: React.FC = () => {
     }
     setCamera(clamped);
   }, []);
+
+  const {isMultiTouchActive} = useViewportTouchGestures({
+    viewportRef,
+    getCamera: () => cameraRef.current,
+    onCameraChange: applyCameraImmediate,
+    minZoom: MIN_CANVAS_ZOOM,
+    maxZoom: MAX_CANVAS_ZOOM,
+    canLongPress: () => activeToolRef.current === 'select',
+    onLongPress: ({clientX, clientY}) => {
+      const rect = viewportRef.current?.getBoundingClientRect();
+      const c = fabricRef.current;
+      if (rect && c) {
+        const pt = screenToWorld(clientX - rect.left, clientY - rect.top, cameraRef.current);
+        const hit = c
+          .getObjects()
+          .slice()
+          .reverse()
+          .find((obj) => obj.visible !== false && obj.selectable !== false && isPointInsideShape(obj, pt.x, pt.y));
+        if (hit && !c.getActiveObjects().includes(hit)) {
+          c.setActiveObject(hit);
+          c.requestRenderAll();
+        }
+      }
+      setContextMenu({x: clientX, y: clientY});
+    },
+    onMultiTouchStart: () => {
+      isPanDraggingRef.current.active = false;
+      artboardDragRef.current = null;
+      setDrawBox(null);
+      setShapeBuilderPath([]);
+      setShapeBuilderTouchedIds([]);
+      setBezierDragIdx(null);
+      const c = fabricRef.current;
+      if (c) {
+        c.selection = false;
+        c.skipTargetFind = true;
+        c.isDrawingMode = false;
+        const fc = c as unknown as {_currentTransform?: unknown; _groupSelector?: unknown};
+        if (fc._currentTransform) fc._currentTransform = null;
+        if (fc._groupSelector) fc._groupSelector = null;
+        c.requestRenderAll();
+      }
+    },
+    onMultiTouchEnd: () => {
+      const c = fabricRef.current;
+      if (c) {
+        const panning = activeToolRef.current === 'pan' || spaceDownRef.current;
+        c.selection = !panning && activeToolRef.current === 'select';
+        c.skipTargetFind = panning;
+        c.isDrawingMode = !panning && activeToolRef.current === 'pen';
+        c.requestRenderAll();
+      }
+    },
+  });
 
   const animateCameraTo = useCallback(
     (target: CameraState, durationMs = 210) => {
@@ -888,6 +950,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
       backgroundColor: 'transparent',
       preserveObjectStacking: true,
       selection: true,
+      targetFindTolerance: 10,
       selectionColor: 'rgba(126, 168, 255, 0.14)',
       selectionBorderColor: '#7EA8FF',
       selectionLineWidth: 1.25,
@@ -3514,9 +3577,9 @@ export const DesignCanvasWorkspace: React.FC = () => {
   );
 
   return (
-    <div className="flex flex-col h-[calc(100vh-7.5rem)] gap-2.5">
+    <div className="flex flex-col h-[calc(100dvh-8.75rem)] md:h-[calc(100dvh-5.35rem)] xl:h-[calc(100dvh-6.5rem)] gap-2">
       {/* Multi-Artboard Header Strip */}
-      <div className="neu-surface-sm rounded-2xl px-3 py-1.5 flex items-center justify-between gap-3 overflow-x-auto shrink-0">
+      <div className="neu-surface-sm rounded-2xl px-2.5 sm:px-3 py-1.5 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar shrink-0">
         <div className="flex items-center gap-1.5 overflow-x-auto">
           {pages.map((p, idx) => {
             const isActive = p.id === activePageId;
@@ -3667,20 +3730,81 @@ export const DesignCanvasWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={fitAllArtboardsToViewport}
-            className="neu-btn rounded-xl px-2.5 py-1 text-[11px] font-medium flex items-center gap-1 whitespace-nowrap cursor-pointer"
+            className="neu-btn rounded-xl px-2.5 py-1.5 text-xs font-medium flex items-center gap-1 whitespace-nowrap cursor-pointer"
             title="Fit All Artboards (Ctrl+1)"
           >
-            <Maximize2 className="h-3 w-3" />
+            <Maximize2 className="h-3.5 w-3.5" />
             <span className="hidden md:inline">Fit All</span>
           </button>
+
+          {/* Tablet/Mobile quick drawer triggers for Props, Layers, and Selection Actions */}
+          <div className="flex xl:hidden items-center gap-1.5 pl-1 border-l border-[var(--border-hairline)]">
+            {selectedObject && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setContextMenu({x: Math.max(12, rect.left - 180), y: rect.bottom + 8});
+                }}
+                data-testid="tablet-selection-actions-btn"
+                className="neu-btn-accent rounded-xl px-2.5 py-1.5 text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                title="Quick selection actions (Duplicate, Edit Nodes, Lock, Delete)"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Actions</span>
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="tablet-props-toggle"
+              onClick={() => {
+                if (rightPanelOpen && rightTab === 'inspector') {
+                  setRightPanelOpen(false);
+                } else {
+                  setRightTab('inspector');
+                  setRightPanelOpen(true);
+                }
+              }}
+              className={`rounded-xl px-2.5 py-1.5 text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+                rightPanelOpen && rightTab === 'inspector'
+                  ? 'neu-inset text-[var(--accent)]'
+                  : 'neu-btn'
+              }`}
+              title="Toggle Properties Panel"
+            >
+              <Sliders className="h-3.5 w-3.5" />
+              <span>Props</span>
+            </button>
+            <button
+              type="button"
+              data-testid="tablet-layers-toggle"
+              onClick={() => {
+                if (rightPanelOpen && rightTab === 'layers') {
+                  setRightPanelOpen(false);
+                } else {
+                  setRightTab('layers');
+                  setRightPanelOpen(true);
+                }
+              }}
+              className={`rounded-xl px-2.5 py-1.5 text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+                rightPanelOpen && rightTab === 'layers'
+                  ? 'neu-inset text-[var(--accent)]'
+                  : 'neu-btn'
+              }`}
+              title="Toggle Layers Panel"
+            >
+              <Layers className="h-3.5 w-3.5" />
+              <span>Layers</span>
+            </button>
+          </div>
         </div>
       </div>
 
       {/* Main Editor 4-Zone Area (Rail + Canva Studio Drawer + Infinite Viewport + Right Inspector) */}
-      <div className="flex flex-1 min-h-0 gap-2.5 relative">
+      <div className="flex flex-1 min-h-0 gap-2 sm:gap-2.5 relative">
         {/* Left Illustrator/Canva Tool Rail */}
         {leftPanelOpen && (
-          <aside className="neu-surface rounded-3xl p-2 flex flex-col gap-1.5 w-14 sm:w-16 items-center overflow-y-auto no-scrollbar shrink-0">
+          <aside className="relative z-40 xl:z-auto neu-surface rounded-3xl p-1.5 sm:p-2 flex flex-col gap-1.5 w-14 sm:w-[64px] items-center overflow-y-auto no-scrollbar shrink-0">
             <button
               type="button"
               onClick={() => setDrawerTab(drawerTab === 'elements' ? null : 'elements')}
@@ -3817,9 +3941,19 @@ export const DesignCanvasWorkspace: React.FC = () => {
 
             <div className="relative">
               <button
+                ref={shapesBtnRef}
                 type="button"
-                onClick={() => setShapesMenuOpen((v) => !v)}
-                className={`rounded-xl p-2 cursor-pointer relative ${
+                onClick={() => {
+                  if (!shapesMenuOpen && shapesBtnRef.current) {
+                    const rect = shapesBtnRef.current.getBoundingClientRect();
+                    setShapesMenuPos({
+                      left: Math.min(rect.right + 10, Math.max(12, window.innerWidth - 244)),
+                      top: Math.max(12, Math.min(rect.top - 40, window.innerHeight - 360)),
+                    });
+                  }
+                  setShapesMenuOpen((v) => !v);
+                }}
+                className={`rounded-xl p-2 min-h-[38px] min-w-[38px] flex items-center justify-center cursor-pointer relative ${
                   activeTool.startsWith('draw-') && activeTool !== 'draw-text'
                     ? 'neu-inset text-[var(--accent)]'
                     : 'neu-btn'
@@ -3850,7 +3984,8 @@ export const DesignCanvasWorkspace: React.FC = () => {
 
               {shapesMenuOpen && (
                 <div
-                  className="fixed left-20 top-64 z-50 neu-surface rounded-2xl p-2.5 w-56 space-y-2 shadow-xl"
+                  style={{top: shapesMenuPos.top, left: shapesMenuPos.left}}
+                  className="fixed z-50 neu-surface rounded-2xl p-2.5 w-56 max-w-[calc(100vw-24px)] space-y-2 shadow-xl"
                   role="menu"
                   aria-label="Shapes, Lines and Arrows"
                 >
@@ -3944,9 +4079,14 @@ export const DesignCanvasWorkspace: React.FC = () => {
           </aside>
         )}
 
-        {/* Studio Drawer */}
+        {/* Studio Drawer (inline on >=1280px, overlay beside tool rail on tablet/mobile) */}
         {leftPanelOpen && drawerTab && (
-          <aside className="hidden md:flex neu-surface w-64 rounded-3xl p-3.5 flex-col gap-3 overflow-y-auto no-scrollbar shrink-0">
+          <>
+            <div
+              className="xl:hidden absolute inset-0 z-20 rounded-3xl bg-black/15"
+              onClick={() => setDrawerTab(null)}
+            />
+            <aside className="absolute left-[4rem] sm:left-[4.625rem] top-0 bottom-0 z-30 w-72 max-w-[calc(100%-4.5rem)] shadow-2xl xl:static xl:w-64 xl:shadow-none xl:z-auto flex neu-surface rounded-3xl p-3.5 flex-col gap-3 overflow-y-auto no-scrollbar shrink-0">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold capitalize text-[var(--text-primary)]">
                 {drawerTab === 'elements'
@@ -4141,13 +4281,14 @@ export const DesignCanvasWorkspace: React.FC = () => {
               </div>
             )}
           </aside>
+          </>
         )}
 
         {/* Infinite Canvas Viewport */}
         <div
           ref={viewportRef}
           data-testid="infinite-canvas-viewport"
-          className={`neu-inset relative flex-1 rounded-3xl overflow-hidden ${
+          className={`neu-inset relative flex-1 min-w-0 rounded-3xl overflow-hidden touch-none ${
             activeTool === 'pan' || spacePressed
               ? 'cursor-grab active:cursor-grabbing'
               : activeTool === 'zoom'
@@ -4168,6 +4309,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
             }
           }}
           onPointerDown={(e) => {
+            if (!e.isPrimary || isMultiTouchActive()) return;
             const isMiddle = e.button === 1;
             const isPanMode = activeTool === 'pan' || spaceDownRef.current || isMiddle;
             if (!isPanMode) return;
@@ -4181,6 +4323,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
             };
           }}
           onPointerMove={(e) => {
+            if (isMultiTouchActive()) return;
             if (artboardDragRef.current) {
               const drag = artboardDragRef.current;
               const dxWorld = (e.clientX - drag.startClientX) / cameraRef.current.zoom;
@@ -4252,6 +4395,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
             setContextMenu({x: e.clientX, y: e.clientY});
           }}
           onClick={() => {
+            if (isMultiTouchActive()) return;
             setContextMenu(null);
             setZoomMenuOpen(false);
           }}
@@ -4431,9 +4575,9 @@ export const DesignCanvasWorkspace: React.FC = () => {
           {(activeTool.startsWith('draw-') || activeTool === 'place-preset') && !spacePressed && (
             <svg
               viewBox={`0 0 ${Math.max(1, viewportSize.width)} ${Math.max(1, viewportSize.height)}`}
-              className="absolute inset-0 h-full w-full cursor-crosshair z-20"
+              className="absolute inset-0 h-full w-full cursor-crosshair z-20 touch-none"
               onPointerDown={(e) => {
-                if (e.button === 2) return;
+                if (!e.isPrimary || isMultiTouchActive() || e.button === 2) return;
                 e.stopPropagation();
                 try {
                   e.currentTarget.setPointerCapture(e.pointerId);
@@ -4444,7 +4588,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
                 setDrawBox({startX: pt.x, startY: pt.y, curX: pt.x, curY: pt.y});
               }}
               onPointerMove={(e) => {
-                if (!drawBox) return;
+                if (!drawBox || !e.isPrimary || isMultiTouchActive()) return;
                 const pt = toWorldCoords(e.clientX, e.clientY);
                 setDrawBox((prev) => (prev ? {...prev, curX: pt.x, curY: pt.y} : null));
               }}
@@ -4764,8 +4908,9 @@ export const DesignCanvasWorkspace: React.FC = () => {
             <svg
               viewBox={`0 0 ${Math.max(1, viewportSize.width)} ${Math.max(1, viewportSize.height)}`}
               data-testid="shape-builder-overlay"
-              className="absolute inset-0 h-full w-full cursor-crosshair z-20"
+              className="absolute inset-0 h-full w-full cursor-crosshair z-20 touch-none"
               onPointerDown={(e) => {
+                if (!e.isPrimary || isMultiTouchActive() || e.button === 2) return;
                 e.stopPropagation();
                 try {
                   e.currentTarget.setPointerCapture(e.pointerId);
@@ -4988,8 +5133,9 @@ export const DesignCanvasWorkspace: React.FC = () => {
           {activeTool === 'bezier' && !spacePressed && (
             <svg
               viewBox={`0 0 ${Math.max(1, viewportSize.width)} ${Math.max(1, viewportSize.height)}`}
-              className="absolute inset-0 h-full w-full cursor-crosshair z-20"
+              className="absolute inset-0 h-full w-full cursor-crosshair z-20 touch-none"
               onPointerDown={(e) => {
+                if (!e.isPrimary || isMultiTouchActive() || e.button === 2) return;
                 e.stopPropagation();
                 const pt = toWorldCoords(e.clientX, e.clientY);
 
@@ -5126,9 +5272,10 @@ export const DesignCanvasWorkspace: React.FC = () => {
           {activeTool === 'curvature' && !spacePressed && (
             <svg
               viewBox={`0 0 ${Math.max(1, viewportSize.width)} ${Math.max(1, viewportSize.height)}`}
-              className="absolute inset-0 h-full w-full cursor-crosshair z-20"
+              className="absolute inset-0 h-full w-full cursor-crosshair z-20 touch-none"
               onPointerMove={(e) => setBezierHover(toWorldCoords(e.clientX, e.clientY))}
               onClick={(e) => {
+                if (isMultiTouchActive()) return;
                 e.stopPropagation();
                 const pt = toWorldCoords(e.clientX, e.clientY);
                 if (curvaturePoints.length >= 3) {
@@ -5268,15 +5415,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
                           strokeWidth={1.6 / camera.zoom}
                         />
                       )}
-                      <circle
-                        cx={h.worldHandlePos.x}
-                        cy={h.worldHandlePos.y}
-                        r={dotR}
-                        data-testid={`live-corner-handle-${h.index}`}
-                        data-corner-selected={isCornerSelected ? 'true' : 'false'}
-                        fill={isCornerSelected ? '#EC4899' : isFocused ? '#EC4899' : '#FFFFFF'}
-                        stroke={isFocused ? '#FFFFFF' : '#8174D9'}
-                        strokeWidth={2 / camera.zoom}
+                      <g
                         className="pointer-events-auto cursor-pointer"
                         onMouseEnter={() => setHoveredCornerIndex(h.index)}
                         onMouseLeave={() => {
@@ -5403,7 +5542,24 @@ export const DesignCanvasWorkspace: React.FC = () => {
                           window.addEventListener('pointermove', onMove);
                           window.addEventListener('pointerup', onUp);
                         }}
-                      />
+                      >
+                        <circle
+                          cx={h.worldHandlePos.x}
+                          cy={h.worldHandlePos.y}
+                          r={16 / camera.zoom}
+                          fill="transparent"
+                        />
+                        <circle
+                          cx={h.worldHandlePos.x}
+                          cy={h.worldHandlePos.y}
+                          r={dotR}
+                          data-testid={`live-corner-handle-${h.index}`}
+                          data-corner-selected={isCornerSelected ? 'true' : 'false'}
+                          fill={isCornerSelected ? '#EC4899' : isFocused ? '#EC4899' : '#FFFFFF'}
+                          stroke={isFocused ? '#FFFFFF' : '#8174D9'}
+                          strokeWidth={2 / camera.zoom}
+                        />
+                      </g>
                     </g>
                   );
                 })}
@@ -5442,33 +5598,51 @@ export const DesignCanvasWorkspace: React.FC = () => {
           </div>
         </div>
 
-        {/* Right Inspector & Layers Panel */}
+        {/* Right Inspector & Layers Panel (inline on >=1280px, slide-over drawer on tablet/mobile) */}
         {rightPanelOpen && (
-          <aside className="hidden lg:flex neu-surface w-80 rounded-3xl p-4 flex-col gap-4 overflow-y-auto no-scrollbar shrink-0">
-            <div className="neu-inset-sm grid grid-cols-2 gap-1 rounded-2xl p-1">
-              <button
-                type="button"
-                onClick={() => setRightTab('inspector')}
-                className={`flex items-center justify-center gap-1.5 rounded-xl py-1.5 text-[11px] font-semibold cursor-pointer ${
-                  rightTab === 'inspector' ? 'neu-surface-sm text-[var(--accent)]' : ''
-                }`}
-                title="Properties"
-              >
-                <Sliders className="h-3.5 w-3.5" />
-                <span>Props</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setRightTab('layers')}
-                className={`flex items-center justify-center gap-1.5 rounded-xl py-1.5 text-[11px] font-semibold cursor-pointer ${
-                  rightTab === 'layers' ? 'neu-surface-sm text-[var(--accent)]' : ''
-                }`}
-                title="Layers"
-              >
-                <Layers className="h-3.5 w-3.5" />
-                <span>Layers</span>
-              </button>
-            </div>
+          <>
+            <div
+              className="xl:hidden absolute inset-0 z-20 rounded-3xl bg-black/15"
+              onClick={() => setRightPanelOpen(false)}
+            />
+            <aside
+              data-testid="canvas-inspector-drawer"
+              className="absolute right-0 top-0 bottom-0 z-40 w-[330px] max-w-[92%] shadow-2xl xl:static xl:w-80 xl:shadow-none xl:z-auto flex neu-surface rounded-3xl p-3.5 xl:p-4 flex-col gap-3.5 overflow-y-auto no-scrollbar shrink-0"
+            >
+              <div className="flex items-center gap-2">
+                <div className="neu-inset-sm grid grid-cols-2 gap-1 rounded-2xl p-1 flex-1">
+                  <button
+                    type="button"
+                    onClick={() => setRightTab('inspector')}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl py-1.5 text-[11px] font-semibold cursor-pointer ${
+                      rightTab === 'inspector' ? 'neu-surface-sm text-[var(--accent)]' : ''
+                    }`}
+                    title="Properties"
+                  >
+                    <Sliders className="h-3.5 w-3.5" />
+                    <span>Props</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRightTab('layers')}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl py-1.5 text-[11px] font-semibold cursor-pointer ${
+                      rightTab === 'layers' ? 'neu-surface-sm text-[var(--accent)]' : ''
+                    }`}
+                    title="Layers"
+                  >
+                    <Layers className="h-3.5 w-3.5" />
+                    <span>Layers</span>
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRightPanelOpen(false)}
+                  className="xl:hidden neu-btn rounded-xl p-2 cursor-pointer"
+                  aria-label="Close inspector drawer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
 
             {rightTab === 'inspector' && (
               <CanvasInspectorPanel
@@ -5619,11 +5793,12 @@ export const DesignCanvasWorkspace: React.FC = () => {
               />
             )}
           </aside>
+          </>
         )}
       </div>
 
       {/* Bottom Bar */}
-      <footer className="neu-surface-sm rounded-2xl px-4 py-2 flex flex-wrap items-center justify-between gap-3 shrink-0">
+      <footer className="neu-surface-sm rounded-2xl px-3 sm:px-4 py-1.5 sm:py-2 flex flex-wrap items-center justify-between gap-2 sm:gap-3 shrink-0">
         <div className="flex items-center gap-1.5 flex-wrap">
           <button
             type="button"
@@ -5696,7 +5871,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => setRightPanelOpen((v) => !v)}
-            className="hidden lg:inline-flex neu-btn rounded-xl p-1.5 cursor-pointer"
+            className="inline-flex neu-btn rounded-xl p-1.5 cursor-pointer"
             title="Toggle inspector panel"
           >
             <PanelRightClose className="h-4 w-4" />

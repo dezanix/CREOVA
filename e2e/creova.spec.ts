@@ -861,7 +861,319 @@ test.describe('CREOVA End-to-End Studio Suite', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('provides responsive, full-canvas editing UX on tablet portrait and landscape viewports', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    // 1. Portrait Tablet (820x1180): slide-over navigation, full-width Design Canvas, overlay Props/Layers/Vector drawers & Actions button
+    await page.setViewportSize({width: 820, height: 1180});
+    await page.goto('/');
+    await expect(page.getByRole('heading', {name: 'Dashboard'})).toBeVisible();
+
+    const menuBtn = page.getByRole('button', {name: 'Open menu'});
+    await expect(menuBtn).toBeVisible();
+    await menuBtn.click();
+    await page.getByRole('button', {name: /Design Canvas/i}).first().click();
+    await expect(page.getByRole('heading', {name: 'Design Canvas'})).toBeVisible();
+
+    // Right inspector defaults closed on tablet so canvas gets maximum width
+    await expect(page.getByTestId('canvas-inspector-drawer')).toHaveCount(0);
+    const viewport = page.getByTestId('infinite-canvas-viewport');
+    const vpBox = (await viewport.boundingBox())!;
+    expect(vpBox.width).toBeGreaterThan(580);
+
+    // Open & close Props/Layers overlay drawer via tablet quick toggles
+    await page.getByTestId('tablet-props-toggle').click();
+    await expect(page.getByTestId('canvas-inspector-drawer')).toBeVisible();
+    await page.getByTestId('tablet-layers-toggle').click();
+    await expect(page.getByText('Layers (0)')).toBeVisible();
+    await page.getByRole('button', {name: 'Close inspector drawer'}).click();
+    await expect(page.getByTestId('canvas-inspector-drawer')).toHaveCount(0);
+
+    // Vector Elements drawer opens as overlay without shrinking the canvas
+    await page.getByTitle('Vector Elements & Logo Marks').click();
+    await expect(page.getByText('Vector Elements')).toBeVisible();
+    const vpBoxAfterLeft = (await viewport.boundingBox())!;
+    expect(vpBoxAfterLeft.width).toBeGreaterThan(580);
+    await page.getByTitle('Vector Elements & Logo Marks').click();
+    await expect(page.getByText('Vector Elements')).toHaveCount(0);
+
+    // Shapes popover positions cleanly inside viewport beside the tool rail
+    await page.getByRole('button', {name: 'Shapes, Lines & Arrows'}).click();
+    const addRectBtn = page.getByTitle('Add Rectangle');
+    await expect(addRectBtn).toBeVisible();
+    const rectMenuBox = (await addRectBtn.boundingBox())!;
+    expect(rectMenuBox.x).toBeGreaterThan(56);
+    expect(rectMenuBox.x + rectMenuBox.width).toBeLessThan(820);
+
+    // Draw a rectangle -> tablet Actions button appears -> opens canvas-context-menu cleanly
+    await addRectBtn.click();
+    const drawOverlay = page.locator('svg.cursor-crosshair').first();
+    const dBox = (await drawOverlay.boundingBox())!;
+    await page.mouse.move(dBox.x + 120, dBox.y + 140);
+    await page.mouse.down();
+    await page.mouse.move(dBox.x + 280, dBox.y + 250, {steps: 4});
+    await page.mouse.up();
+    await page.keyboard.press('v');
+
+    const tabletActions = page.getByTestId('tablet-selection-actions-btn');
+    await expect(tabletActions).toBeVisible();
+    await tabletActions.click();
+    await expect(page.getByTestId('canvas-context-menu')).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    // 2. Landscape Tablet (1024x768): Presentation Studio full-stage width, slide-over Slides & Format drawers, scrollable tool dock
+    await page.setViewportSize({width: 1024, height: 768});
+    await page.getByRole('button', {name: 'Open menu'}).click();
+    await page.getByRole('button', {name: /Presentation Studio/i}).first().click();
+    await expect(page.getByRole('button', {name: 'Present', exact: true})).toBeVisible();
+
+    await expect(page.getByTestId('slide-left-drawer')).toHaveCount(0);
+    await expect(page.getByTestId('slide-inspector-drawer')).toHaveCount(0);
+    const stageContainer = page.getByTestId('presentation-stage-container');
+    const stageBox = (await stageContainer.boundingBox())!;
+    expect(stageBox.width).toBeGreaterThan(700);
+
+    // Tool dock fits cleanly within 1024px viewport
+    const toolDockBox = (await page.getByTestId('slide-canvas-tool-dock').boundingBox())!;
+    expect(toolDockBox.x).toBeGreaterThanOrEqual(0);
+    expect(toolDockBox.x + toolDockBox.width).toBeLessThanOrEqual(1024);
+
+    // Draw a shape on the slide, then open & verify Format & Slides drawers
+    await page.getByTestId('slide-tool-draw-rect').click();
+    const slideBox = (await page.getByTestId('slide-canvas-stage').boundingBox())!;
+    await page.mouse.move(slideBox.x + 160, slideBox.y + 140);
+    await page.mouse.down();
+    await page.mouse.move(slideBox.x + 300, slideBox.y + 240, {steps: 4});
+    await page.mouse.up();
+    await page.keyboard.press('v');
+
+    await page.getByTestId('slide-toggle-right').click();
+    await expect(page.getByTestId('slide-inspector-drawer')).toBeVisible();
+    await page.getByRole('button', {name: 'Close inspector panel'}).click();
+    await expect(page.getByTestId('slide-inspector-drawer')).toHaveCount(0);
+
+    await page.getByTestId('slide-toggle-left').click();
+    await expect(page.getByTestId('slide-left-drawer')).toBeVisible();
+    await page.getByRole('button', {name: 'Close slides panel'}).click();
+    await expect(page.getByTestId('slide-left-drawer')).toHaveCount(0);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('supports multi-touch pinch-to-zoom and two-finger pan on Design Canvas, Presentation Studio, and Mockup Studio', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    const dispatchTwoFingerGesture = async (
+      locator: import('@playwright/test').Locator,
+      points: Array<{x1: number; y1: number; x2: number; y2: number}>
+    ) => {
+      await locator.evaluate((el, seq) => {
+        const rect = el.getBoundingClientRect();
+        const mkTouch = (id: number, x: number, y: number) =>
+          new Touch({
+            identifier: id,
+            target: el,
+            clientX: rect.left + x,
+            clientY: rect.top + y,
+            pageX: rect.left + x,
+            pageY: rect.top + y,
+            radiusX: 8,
+            radiusY: 8,
+            force: 1,
+          });
+
+        const first = seq[0];
+        const t1Start = mkTouch(1, first.x1, first.y1);
+        el.dispatchEvent(
+          new TouchEvent('touchstart', {
+            touches: [t1Start],
+            targetTouches: [t1Start],
+            changedTouches: [t1Start],
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+
+        const t2Start = mkTouch(2, first.x2, first.y2);
+        el.dispatchEvent(
+          new TouchEvent('touchstart', {
+            touches: [t1Start, t2Start],
+            targetTouches: [t1Start, t2Start],
+            changedTouches: [t2Start],
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+
+        for (let i = 1; i < seq.length; i++) {
+          const step = seq[i];
+          const t1Move = mkTouch(1, step.x1, step.y1);
+          const t2Move = mkTouch(2, step.x2, step.y2);
+          el.dispatchEvent(
+            new TouchEvent('touchmove', {
+              touches: [t1Move, t2Move],
+              targetTouches: [t1Move, t2Move],
+              changedTouches: [t1Move, t2Move],
+              bubbles: true,
+              cancelable: true,
+            })
+          );
+        }
+
+        const last = seq[seq.length - 1];
+        const t1End = mkTouch(1, last.x1, last.y1);
+        const t2End = mkTouch(2, last.x2, last.y2);
+        el.dispatchEvent(
+          new TouchEvent('touchend', {
+            touches: [t2End],
+            targetTouches: [t2End],
+            changedTouches: [t1End],
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+        el.dispatchEvent(
+          new TouchEvent('touchend', {
+            touches: [],
+            targetTouches: [],
+            changedTouches: [t2End],
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+      }, points);
+    };
+
+    // 1. Portrait Tablet: Design Canvas pinch-to-zoom & two-finger pan (even while Draw Rectangle tool is active)
+    await page.setViewportSize({width: 820, height: 1180});
+    await page.goto('/');
+    await page.getByRole('button', {name: 'Open menu'}).click();
+    await page.getByRole('button', {name: /Design Canvas/i}).first().click();
+    await expect(page.getByRole('heading', {name: 'Design Canvas'})).toBeVisible();
+
+    await page.getByRole('button', {name: 'Shapes, Lines & Arrows'}).click();
+    await page.getByTitle('Add Rectangle').click();
+
+    const designViewport = page.getByTestId('infinite-canvas-viewport');
+    const zoomBadge = page.getByTestId('canvas-zoom-indicator');
+    const designZoomBefore = parseInt((await zoomBadge.textContent()) || '0', 10);
+
+    // Target the viewport (use the active SVG draw overlay inside viewport when Rectangle tool is active)
+    const drawOverlay = page.locator('svg.cursor-crosshair').first();
+    await dispatchTwoFingerGesture(drawOverlay, [
+      {x1: 220, y1: 300, x2: 300, y2: 300},
+      {x1: 180, y1: 300, x2: 340, y2: 300},
+      {x1: 140, y1: 300, x2: 380, y2: 300},
+    ]);
+
+    const designZoomAfter = parseInt((await zoomBadge.textContent()) || '0', 10);
+    expect(designZoomAfter).toBeGreaterThan(designZoomBefore + 30);
+
+    // Two-finger pan in Select mode keeps zoom steady and does not create stray layers
+    await page.keyboard.press('v');
+    await dispatchTwoFingerGesture(designViewport, [
+      {x1: 200, y1: 260, x2: 280, y2: 260},
+      {x1: 245, y1: 305, x2: 325, y2: 305},
+      {x1: 290, y1: 345, x2: 370, y2: 345},
+    ]);
+    const designZoomAfterPan = parseInt((await zoomBadge.textContent()) || '0', 10);
+    expect(Math.abs(designZoomAfterPan - designZoomAfter)).toBeLessThanOrEqual(2);
+
+    await page.getByTestId('tablet-layers-toggle').click();
+    await expect(page.getByText('Layers (0)')).toBeVisible();
+    await page.getByRole('button', {name: 'Close inspector drawer'}).click();
+
+    // 2. Landscape Tablet: Presentation Studio pinch-to-zoom & two-finger pan
+    await page.setViewportSize({width: 1024, height: 768});
+    await page.getByRole('button', {name: 'Open menu'}).click();
+    await page.getByRole('button', {name: /Presentation Studio/i}).first().click();
+    await expect(page.getByRole('button', {name: 'Present', exact: true})).toBeVisible();
+
+    const slideStageContainer = page.getByTestId('presentation-stage-container');
+    const slideStage = page.getByTestId('slide-canvas-stage');
+    const slideZoomBadge = page.getByTestId('slide-zoom-indicator');
+    const slideZoomBefore = parseInt((await slideZoomBadge.textContent()) || '0', 10);
+
+    await dispatchTwoFingerGesture(slideStageContainer, [
+      {x1: 300, y1: 240, x2: 380, y2: 240},
+      {x1: 260, y1: 240, x2: 420, y2: 240},
+      {x1: 220, y1: 240, x2: 460, y2: 240},
+    ]);
+    const slideZoomAfter = parseInt((await slideZoomBadge.textContent()) || '0', 10);
+    expect(slideZoomAfter).toBeGreaterThan(slideZoomBefore + 25);
+
+    const stageRectBefore = (await slideStage.boundingBox())!;
+    await dispatchTwoFingerGesture(slideStageContainer, [
+      {x1: 260, y1: 220, x2: 340, y2: 220},
+      {x1: 320, y1: 260, x2: 400, y2: 260},
+    ]);
+    const stageRectAfter = (await slideStage.boundingBox())!;
+    expect(stageRectAfter.x).toBeGreaterThan(stageRectBefore.x + 30);
+    expect(stageRectAfter.y).toBeGreaterThan(stageRectBefore.y + 20);
+
+    // 3. Mockup Studio pinch-to-zoom, two-finger pan, and reset view button
+    await page.getByRole('button', {name: 'Open menu'}).click();
+    await page.getByRole('button', {name: /Mockup Studio/i}).first().click();
+    await expect(page.getByRole('heading', {name: 'Mockup Stage'})).toBeVisible();
+
+    const mockupStage = page.getByTestId('mockup-stage-viewport');
+    await expect(page.getByTestId('mockup-reset-view')).toHaveCount(0);
+
+    await dispatchTwoFingerGesture(mockupStage, [
+      {x1: 240, y1: 210, x2: 320, y2: 210},
+      {x1: 200, y1: 210, x2: 360, y2: 210},
+      {x1: 160, y1: 210, x2: 400, y2: 210},
+    ]);
+
+    const resetBtn = page.getByTestId('mockup-reset-view');
+    await expect(resetBtn).toBeVisible();
+    const mockupZoomVal = parseInt((await resetBtn.textContent()) || '0', 10);
+    expect(mockupZoomVal).toBeGreaterThan(130);
+
+    await resetBtn.click();
+    await expect(page.getByTestId('mockup-reset-view')).toHaveCount(0);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('plays advanced preloader logo reveal with top-left to bottom-right diagonal shine', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.goto('/', {waitUntil: 'domcontentloaded'});
+    const preloader = page.getByTestId('creova-preloader');
+    await expect(preloader).toBeVisible();
+
+    const shine = page.getByTestId('preloader-section-shine');
+    await expect(shine).toBeAttached();
+
+    // Sample transform at two points during the 2.05s diagonal sweep
+    await page.waitForTimeout(800);
+    const earlyTransform = await shine.evaluate((el) => getComputedStyle(el).transform);
+    await page.waitForTimeout(900);
+    const lateTransform = await shine.evaluate((el) => getComputedStyle(el).transform);
+    expect(earlyTransform).not.toBe('none');
+    expect(lateTransform).not.toBe(earlyTransform);
+
+    // Wait for preloader to smoothly dismiss and reveal Dashboard
+    await expect(preloader).toHaveCount(0, {timeout: 5000});
+    await expect(page.getByRole('heading', {name: 'Dashboard'})).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
 });
+
+
+
 
 
 

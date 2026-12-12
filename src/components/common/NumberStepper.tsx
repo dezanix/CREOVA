@@ -113,7 +113,7 @@ export const NumberStepper: React.FC<NumberStepperProps> = ({
     size === 'xs'
       ? {
           shell: 'rounded-xl p-1 gap-1.5',
-          btn: 'h-6 w-6 rounded-lg',
+          btn: 'h-7 w-7 xl:h-6 xl:w-6 rounded-lg',
           icon: 'h-3 w-3',
           input: 'text-[11px] min-w-[2rem] px-1',
           affix: 'text-[9px]',
@@ -174,6 +174,7 @@ export const NumberStepper: React.FC<NumberStepperProps> = ({
         )}
         <input
           type="number"
+          inputMode="decimal"
           aria-label={ariaLabel}
           min={effectiveMin}
           max={hardMax}

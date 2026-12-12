@@ -124,9 +124,13 @@ export const PresentationStudioWorkspace: React.FC = () => {
   const [brandKits, setBrandKits] = useState<BrandKitRecord[]>([]);
   const [assets, setAssets] = useState<AssetRecord[]>([]);
 
-  // Workspace UI states
-  const [leftOpen, setLeftOpen] = useState(true);
-  const [rightOpen, setRightOpen] = useState(true);
+  // Workspace UI states (drawers open inline on xl+ desktop, collapsed on tablet/mobile)
+  const [leftOpen, setLeftOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
+  );
+  const [rightOpen, setRightOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
+  );
   const [leftTab, setLeftTab] = useState<LeftTab>('slides');
   const [rightTab, setRightTab] = useState<RightTab>('format');
   const [leftWidth, setLeftWidth] = useState(256);
@@ -1016,37 +1020,40 @@ export const PresentationStudioWorkspace: React.FC = () => {
   return (
     <div
       className={`flex flex-col ${
-        editorFullscreen ? 'fixed inset-0 z-40 bg-[var(--bg-canvas)] p-3' : 'h-[calc(100vh-5.5rem)]'
-      } gap-2.5 overflow-hidden`}
+        editorFullscreen
+          ? 'fixed inset-0 z-40 bg-[var(--bg-canvas)] p-2.5 sm:p-3'
+          : 'h-[calc(100dvh-8.75rem)] md:h-[calc(100dvh-5.35rem)] xl:h-[calc(100dvh-6.2rem)]'
+      } gap-2 overflow-hidden`}
     >
       {/* 1. TOP NAVIGATION & DOCUMENT TOOLBAR */}
-      <header className="neu-surface rounded-2xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={activeDeck.id}
-            onChange={(e) => {
-              setActiveDeckId(e.target.value);
-              setActiveSlideIndex(0);
-              setSelectedSlideIndices([0]);
-              setSelectedElIds([]);
-            }}
-            className="neu-inset-sm rounded-xl px-2.5 py-1.5 text-xs font-semibold outline-none max-w-44"
-            aria-label="Select presentation deck"
-          >
-            {decks.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-              </option>
-            ))}
-          </select>
+      <header className="neu-surface rounded-2xl px-2.5 sm:px-3.5 py-1.5 xl:py-2 flex flex-col xl:flex-row xl:flex-wrap xl:items-center justify-between gap-1.5 xl:gap-2 shrink-0">
+        <div className="flex items-center justify-between gap-2 w-full xl:w-auto min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar min-w-0">
+            <select
+              value={activeDeck.id}
+              onChange={(e) => {
+                setActiveDeckId(e.target.value);
+                setActiveSlideIndex(0);
+                setSelectedSlideIndices([0]);
+                setSelectedElIds([]);
+              }}
+              className="neu-inset-sm rounded-xl px-2.5 py-1.5 text-xs font-semibold outline-none max-w-36 sm:max-w-44 shrink-0"
+              aria-label="Select presentation deck"
+            >
+              {decks.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name}
+                </option>
+              ))}
+            </select>
 
-          <input
-            type="text"
-            value={activeDeck.name}
-            onChange={(e) => persistDeck({...activeDeck, name: e.target.value})}
-            className="neu-inset-sm font-display text-sm font-bold rounded-xl px-3 py-1.5 outline-none w-44"
-            aria-label="Presentation title"
-          />
+            <input
+              type="text"
+              value={activeDeck.name}
+              onChange={(e) => persistDeck({...activeDeck, name: e.target.value})}
+              className="neu-inset-sm font-display text-sm font-bold rounded-xl px-3 py-1.5 outline-none w-32 sm:w-44 shrink-0"
+              aria-label="Presentation title"
+            />
 
           <select
             value={activeDeck.aspect}
@@ -1089,12 +1096,12 @@ export const PresentationStudioWorkspace: React.FC = () => {
             </div>
           )}
 
-          <div className="flex items-center gap-1 border-l border-[var(--border-hairline)] pl-2">
+          <div className="flex items-center gap-1 border-l border-[var(--border-hairline)] pl-2 shrink-0">
             <button
               type="button"
               onClick={handleUndo}
               disabled={historyCounters.undo === 0}
-              className="neu-btn rounded-xl p-1.5 disabled:opacity-40 cursor-pointer"
+              className="neu-btn rounded-xl p-1.5 min-h-[34px] min-w-[34px] xl:min-h-0 xl:min-w-0 flex items-center justify-center disabled:opacity-40 cursor-pointer"
               title="Undo (Ctrl+Z)"
             >
               <Undo2 className="h-3.5 w-3.5" />
@@ -1103,20 +1110,51 @@ export const PresentationStudioWorkspace: React.FC = () => {
               type="button"
               onClick={handleRedo}
               disabled={historyCounters.redo === 0}
-              className="neu-btn rounded-xl p-1.5 disabled:opacity-40 cursor-pointer"
+              className="neu-btn rounded-xl p-1.5 min-h-[34px] min-w-[34px] xl:min-h-0 xl:min-w-0 flex items-center justify-center disabled:opacity-40 cursor-pointer"
               title="Redo (Ctrl+Y)"
             >
               <Redo2 className="h-3.5 w-3.5" />
             </button>
           </div>
+          </div>
+
+          <div className="flex xl:hidden items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              data-testid="tablet-slides-toggle"
+              onClick={() => {
+                setLeftOpen((v) => !v);
+                setRightOpen(false);
+              }}
+              className={`rounded-xl px-2.5 py-1.5 min-h-[34px] text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                leftOpen ? 'neu-inset-sm text-[var(--accent)]' : 'neu-btn'
+              }`}
+            >
+              Slides
+            </button>
+            <button
+              type="button"
+              data-testid="tablet-format-toggle"
+              onClick={() => {
+                setRightOpen((v) => !v);
+                setLeftOpen(false);
+              }}
+              className={`rounded-xl px-2.5 py-1.5 min-h-[34px] text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                rightOpen ? 'neu-inset-sm text-[var(--accent)]' : 'neu-btn'
+              }`}
+            >
+              Format
+            </button>
+          </div>
         </div>
 
-        {/* Insert Elements Strip */}
-        <div className="flex flex-wrap items-center gap-1.5">
+        {/* Insert Elements & Deck Actions Strip */}
+        <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar xl:overflow-visible xl:flex-wrap xl:flex-1">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={addTextElement}
-            className="neu-btn rounded-xl px-2.5 py-1.5 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+            className="neu-btn rounded-xl px-2.5 py-1.5 min-h-[34px] xl:min-h-0 text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer"
             title="Insert Text Box"
           >
             <Type className="h-3.5 w-3.5 text-[var(--accent)]" />
@@ -1127,7 +1165,7 @@ export const PresentationStudioWorkspace: React.FC = () => {
             <button
               type="button"
               onClick={() => setShapesMenuOpen((v) => !v)}
-              className="neu-btn rounded-xl px-2.5 py-1.5 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+              className="neu-btn rounded-xl px-2.5 py-1.5 min-h-[34px] xl:min-h-0 text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer"
               title="Insert Shapes, Connectors, Flowcharts, Stickers & SmartArt"
             >
               <Shapes className="h-3.5 w-3.5 text-[var(--accent)]" />
@@ -1135,13 +1173,18 @@ export const PresentationStudioWorkspace: React.FC = () => {
             </button>
 
             {shapesMenuOpen && (
-              <div className="fixed left-1/2 -translate-x-1/2 top-28 z-50 neu-surface rounded-2xl p-4 w-[460px] max-w-[95vw] shadow-2xl space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold">Shapes, Arrows, Flowcharts &amp; SmartArt</span>
-                  <button type="button" onClick={() => setShapesMenuOpen(false)} className="cursor-pointer">
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
+              <>
+                <div
+                  className="fixed inset-0 z-40 bg-black/20"
+                  onClick={() => setShapesMenuOpen(false)}
+                />
+                <div className="fixed left-1/2 -translate-x-1/2 top-24 sm:top-28 z-50 neu-surface rounded-2xl p-4 w-[460px] max-w-[94vw] max-h-[75dvh] overflow-y-auto shadow-2xl space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold">Shapes, Arrows, Flowcharts &amp; SmartArt</span>
+                    <button type="button" onClick={() => setShapesMenuOpen(false)} className="p-1 cursor-pointer">
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
 
                 <div className="space-y-1">
                   <div className="text-[10px] font-semibold text-[var(--text-muted)]">Shapes, Arrows &amp; Flowcharts</div>
@@ -1231,14 +1274,15 @@ export const PresentationStudioWorkspace: React.FC = () => {
                     ))}
                   </div>
                 </div>
-              </div>
+                </div>
+              </>
             )}
           </div>
 
           <button
             type="button"
             onClick={() => addChartElement('column')}
-            className="neu-btn rounded-xl px-2.5 py-1.5 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+            className="neu-btn rounded-xl px-2.5 py-1.5 min-h-[34px] xl:min-h-0 text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer"
             title="Insert Editable Data Chart"
           >
             <BarChart3 className="h-3.5 w-3.5 text-[var(--accent)]" />
@@ -1248,7 +1292,7 @@ export const PresentationStudioWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={addTableElement}
-            className="neu-btn rounded-xl px-2.5 py-1.5 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+            className="neu-btn rounded-xl px-2.5 py-1.5 min-h-[34px] xl:min-h-0 text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer"
             title="Insert Editable Table"
           >
             <Table2 className="h-3.5 w-3.5 text-[var(--accent)]" />
@@ -1258,7 +1302,7 @@ export const PresentationStudioWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => imageInputRef.current?.click()}
-            className="neu-btn rounded-xl px-2.5 py-1.5 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+            className="neu-btn rounded-xl px-2.5 py-1.5 min-h-[34px] xl:min-h-0 text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer"
             title="Upload Image into Slide"
           >
             <ImagePlus className="h-3.5 w-3.5" />
@@ -1268,7 +1312,7 @@ export const PresentationStudioWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => mediaInputRef.current?.click()}
-            className="neu-btn rounded-xl p-1.5 cursor-pointer"
+            className="neu-btn rounded-xl p-1.5 min-h-[34px] min-w-[34px] xl:min-h-0 xl:min-w-0 flex items-center justify-center cursor-pointer"
             title="Insert Video or Audio"
           >
             <Film className="h-3.5 w-3.5" />
@@ -1312,11 +1356,11 @@ export const PresentationStudioWorkspace: React.FC = () => {
         </div>
 
         {/* Deck Actions, Export & Present */}
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setThemesOpen(true)}
-            className="neu-btn rounded-xl px-2.5 py-1.5 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+            className="neu-btn rounded-xl px-2.5 py-1.5 min-h-[34px] xl:min-h-0 text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer"
             title="Themes & Presentation Templates"
           >
             <Palette className="h-3.5 w-3.5 text-[var(--accent)]" />
@@ -1327,7 +1371,7 @@ export const PresentationStudioWorkspace: React.FC = () => {
             <button
               type="button"
               onClick={() => handleApplyBrandKit(brandKits[0])}
-              className="neu-btn rounded-xl p-1.5 cursor-pointer"
+              className="neu-btn rounded-xl p-1.5 min-h-[34px] min-w-[34px] xl:min-h-0 xl:min-w-0 flex items-center justify-center cursor-pointer"
               title={`Apply Brand Kit (${brandKits[0].name})`}
             >
               <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
@@ -1337,7 +1381,7 @@ export const PresentationStudioWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => setFindOpen(true)}
-            className="neu-btn rounded-xl p-1.5 cursor-pointer"
+            className="neu-btn rounded-xl p-1.5 min-h-[34px] min-w-[34px] xl:min-h-0 xl:min-w-0 flex items-center justify-center cursor-pointer"
             title="Find & Replace (Ctrl+F)"
           >
             <Search className="h-3.5 w-3.5" />
@@ -1346,7 +1390,7 @@ export const PresentationStudioWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => setVersionsOpen(true)}
-            className="neu-btn rounded-xl p-1.5 cursor-pointer"
+            className="neu-btn rounded-xl p-1.5 min-h-[34px] min-w-[34px] xl:min-h-0 xl:min-w-0 flex items-center justify-center cursor-pointer"
             title="Version History & Import Slides"
           >
             <History className="h-3.5 w-3.5" />
@@ -1355,7 +1399,7 @@ export const PresentationStudioWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => setShortcutsOpen(true)}
-            className="neu-btn rounded-xl p-1.5 cursor-pointer"
+            className="neu-btn rounded-xl p-1.5 min-h-[34px] min-w-[34px] xl:min-h-0 xl:min-w-0 flex items-center justify-center cursor-pointer"
             title="Keyboard Shortcuts"
           >
             <Keyboard className="h-3.5 w-3.5" />
@@ -1364,7 +1408,7 @@ export const PresentationStudioWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => updateActiveSlide({}, true)}
-            className="neu-btn rounded-xl px-2.5 py-1.5 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+            className="neu-btn rounded-xl px-2.5 py-1.5 min-h-[34px] xl:min-h-0 text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer"
             title="Rebuild slide from master layout"
           >
             <RotateCcw className="h-3 w-3" />
@@ -1388,7 +1432,7 @@ export const PresentationStudioWorkspace: React.FC = () => {
               setActiveDeckId(fresh.id);
               addToast({type: 'success', title: 'Presentation duplicated'});
             }}
-            className="neu-btn rounded-xl p-1.5 cursor-pointer"
+            className="neu-btn rounded-xl p-1.5 min-h-[34px] min-w-[34px] xl:min-h-0 xl:min-w-0 flex items-center justify-center cursor-pointer"
             title="Save As / Duplicate Presentation"
           >
             <FilePlus className="h-3.5 w-3.5" />
@@ -1397,7 +1441,7 @@ export const PresentationStudioWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => setExportOpen(true)}
-            className="neu-btn rounded-xl px-3 py-1.5 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+            className="neu-btn rounded-xl px-3 py-1.5 min-h-[34px] xl:min-h-0 text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer"
           >
             <Download className="h-3.5 w-3.5" />
             <span>Export</span>
@@ -1408,7 +1452,7 @@ export const PresentationStudioWorkspace: React.FC = () => {
             onClick={() =>
               setPresentingState({open: true, startIndex: activeSlideIndex, presenterView: true})
             }
-            className="neu-btn rounded-xl p-1.5 cursor-pointer"
+            className="neu-btn rounded-xl p-1.5 min-h-[34px] min-w-[34px] xl:min-h-0 xl:min-w-0 flex items-center justify-center cursor-pointer"
             title="Presenter View (Notes + Next Slide + Timer)"
           >
             <Monitor className="h-3.5 w-3.5 text-[var(--accent)]" />
@@ -1417,46 +1461,54 @@ export const PresentationStudioWorkspace: React.FC = () => {
           <button
             type="button"
             onClick={() => setPresentingState({open: true, startIndex: 0, presenterView: false})}
-            className="neu-btn-accent rounded-xl px-3.5 py-1.5 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            className="neu-btn-accent rounded-xl px-3.5 py-1.5 min-h-[34px] xl:min-h-0 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <Maximize2 className="h-3.5 w-3.5" />
             <span>Present</span>
           </button>
         </div>
+        </div>
       </header>
 
       {/* 2. MAIN WORKSPACE: LEFT RAIL + CENTRAL STAGE + RIGHT INSPECTOR */}
-      <div className="flex-1 flex min-h-0 gap-2.5 overflow-hidden">
-        {/* Left Sidebar */}
+      <div className="flex-1 flex min-h-0 gap-2.5 overflow-hidden relative">
+        {/* Left Sidebar (inline on xl+, slide-over drawer on tablet/mobile) */}
         {leftOpen && (
-          <aside
-            style={{width: leftWidth}}
-            className="neu-surface rounded-2xl p-3 flex flex-col gap-2.5 shrink-0 min-h-0 relative"
-          >
-            <div className="flex items-center justify-between gap-1">
-              <div className="flex items-center gap-1">
-                {(['slides', 'outline', 'comments'] as const).map((t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    onClick={() => setLeftTab(t)}
-                    className={`rounded-lg px-2 py-1 text-[11px] font-semibold capitalize cursor-pointer ${
-                      leftTab === t ? 'neu-inset-sm text-[var(--accent)]' : 'hover:bg-white/30'
-                    }`}
-                  >
-                    {t}
-                  </button>
-                ))}
+          <>
+            <div
+              className="xl:hidden absolute inset-0 z-20 rounded-3xl bg-black/15"
+              onClick={() => setLeftOpen(false)}
+            />
+            <aside
+              data-testid="slide-left-drawer"
+              style={{'--ps-left-w': `${leftWidth}px`} as React.CSSProperties}
+              className="neu-surface rounded-2xl p-3 flex flex-col gap-2.5 shrink-0 min-h-0 absolute left-0 top-0 bottom-0 z-40 w-[276px] max-w-[85%] shadow-2xl xl:static xl:z-auto xl:shadow-none xl:w-[var(--ps-left-w)]"
+            >
+              <div className="flex items-center justify-between gap-1">
+                <div className="flex items-center gap-1">
+                  {(['slides', 'outline', 'comments'] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setLeftTab(t)}
+                      className={`rounded-lg px-2 py-1 min-h-[30px] xl:min-h-0 text-[11px] font-semibold capitalize cursor-pointer ${
+                        leftTab === t ? 'neu-inset-sm text-[var(--accent)]' : 'hover:bg-white/30'
+                      }`}
+                    >
+                      {t}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLeftOpen(false)}
+                  className="neu-btn rounded-lg p-1.5 xl:p-1 cursor-pointer"
+                  title="Collapse Slides Sidebar"
+                  aria-label="Close slides panel"
+                >
+                  <PanelLeftClose className="h-3.5 w-3.5" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setLeftOpen(false)}
-                className="neu-btn rounded-lg p-1 cursor-pointer"
-                title="Collapse Slides Sidebar"
-              >
-                <PanelLeftClose className="h-3.5 w-3.5" />
-              </button>
-            </div>
 
             {leftTab === 'slides' && (
               <>
@@ -1718,9 +1770,10 @@ export const PresentationStudioWorkspace: React.FC = () => {
                 window.addEventListener('pointermove', onMove);
                 window.addEventListener('pointerup', onUp);
               }}
-              className="absolute top-4 bottom-4 -right-1 w-1.5 cursor-col-resize rounded-full hover:bg-[var(--accent)]/40"
+              className="hidden xl:block absolute top-4 bottom-4 -right-1 w-1.5 cursor-col-resize rounded-full hover:bg-[var(--accent)]/40"
             />
           </aside>
+          </>
         )}
 
         {/* Central Infinite Slide Stage + Notes */}
@@ -1732,20 +1785,30 @@ export const PresentationStudioWorkspace: React.FC = () => {
             {!leftOpen && (
               <button
                 type="button"
-                onClick={() => setLeftOpen(true)}
-                className="absolute left-3 top-3 neu-btn rounded-xl p-1.5 z-30 cursor-pointer"
+                data-testid="slide-toggle-left"
+                onClick={() => {
+                  setLeftOpen(true);
+                  setRightOpen(false);
+                }}
+                className="absolute left-3 top-3 neu-btn rounded-xl px-2.5 py-1.5 text-xs font-semibold flex items-center gap-1 z-30 cursor-pointer"
                 title="Show Slides Panel"
               >
                 <ChevronDown className="h-3.5 w-3.5 -rotate-90" />
+                <span>Slides</span>
               </button>
             )}
             {!rightOpen && (
               <button
                 type="button"
-                onClick={() => setRightOpen(true)}
-                className="absolute right-3 top-3 neu-btn rounded-xl p-1.5 z-30 cursor-pointer"
-                title="Show Properties Panel"
+                data-testid="slide-toggle-right"
+                onClick={() => {
+                  setRightOpen(true);
+                  setLeftOpen(false);
+                }}
+                className="absolute right-3 top-3 neu-btn rounded-xl px-2.5 py-1.5 text-xs font-semibold flex items-center gap-1 z-30 cursor-pointer"
+                title="Show Format & Properties Panel"
               >
+                <span>Format</span>
                 <ChevronUp className="h-3.5 w-3.5 -rotate-90" />
               </button>
             )}
@@ -1794,53 +1857,60 @@ export const PresentationStudioWorkspace: React.FC = () => {
           </div>
         </section>
 
-        {/* Right Contextual Inspector */}
+        {/* Right Contextual Inspector (inline on xl+, slide-over drawer on tablet/mobile) */}
         {rightOpen && (
-          <aside
-            style={{width: rightWidth}}
-            className="neu-surface rounded-2xl p-3 flex flex-col gap-3 shrink-0 min-h-0 relative"
-          >
+          <>
             <div
-              title="Drag to resize right inspector"
-              onPointerDown={(e) => {
-                const startX = e.clientX;
-                const orig = rightWidth;
-                const onMove = (ev: PointerEvent) =>
-                  setRightWidth(Math.max(250, Math.min(400, orig - (ev.clientX - startX))));
-                const onUp = () => {
-                  window.removeEventListener('pointermove', onMove);
-                  window.removeEventListener('pointerup', onUp);
-                };
-                window.addEventListener('pointermove', onMove);
-                window.addEventListener('pointerup', onUp);
-              }}
-              className="absolute top-4 bottom-4 -left-1 w-1.5 cursor-col-resize rounded-full hover:bg-[var(--accent)]/40"
+              className="xl:hidden absolute inset-0 z-20 rounded-3xl bg-black/15"
+              onClick={() => setRightOpen(false)}
             />
+            <aside
+              data-testid="slide-inspector-drawer"
+              style={{'--ps-right-w': `${rightWidth}px`} as React.CSSProperties}
+              className="neu-surface rounded-2xl p-3 flex flex-col gap-3 shrink-0 min-h-0 absolute right-0 top-0 bottom-0 z-40 w-[308px] max-w-[88%] shadow-2xl xl:static xl:z-auto xl:shadow-none xl:w-[var(--ps-right-w)]"
+            >
+              <div
+                title="Drag to resize right inspector"
+                onPointerDown={(e) => {
+                  const startX = e.clientX;
+                  const orig = rightWidth;
+                  const onMove = (ev: PointerEvent) =>
+                    setRightWidth(Math.max(250, Math.min(400, orig - (ev.clientX - startX))));
+                  const onUp = () => {
+                    window.removeEventListener('pointermove', onMove);
+                    window.removeEventListener('pointerup', onUp);
+                  };
+                  window.addEventListener('pointermove', onMove);
+                  window.addEventListener('pointerup', onUp);
+                }}
+                className="hidden xl:block absolute top-4 bottom-4 -left-1 w-1.5 cursor-col-resize rounded-full hover:bg-[var(--accent)]/40"
+              />
 
-            <div className="flex items-center justify-between gap-1">
-              <div className="flex items-center gap-1">
-                {(['format', 'animate', 'slide', 'layers'] as const).map((t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    onClick={() => setRightTab(t)}
-                    className={`rounded-lg px-2 py-1 text-[11px] font-semibold capitalize cursor-pointer ${
-                      rightTab === t ? 'neu-inset-sm text-[var(--accent)]' : 'hover:bg-white/30'
-                    }`}
-                  >
-                    {t}
-                  </button>
-                ))}
+              <div className="flex items-center justify-between gap-1">
+                <div className="flex items-center gap-1">
+                  {(['format', 'animate', 'slide', 'layers'] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setRightTab(t)}
+                      className={`rounded-lg px-2 py-1 min-h-[30px] xl:min-h-0 text-[11px] font-semibold capitalize cursor-pointer ${
+                        rightTab === t ? 'neu-inset-sm text-[var(--accent)]' : 'hover:bg-white/30'
+                      }`}
+                    >
+                      {t}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRightOpen(false)}
+                  className="neu-btn rounded-lg p-1.5 xl:p-1 cursor-pointer"
+                  title="Collapse Inspector"
+                  aria-label="Close inspector panel"
+                >
+                  <PanelRightClose className="h-3.5 w-3.5" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setRightOpen(false)}
-                className="neu-btn rounded-lg p-1 cursor-pointer"
-                title="Collapse Inspector"
-              >
-                <PanelRightClose className="h-3.5 w-3.5" />
-              </button>
-            </div>
 
             <div className="flex-1 overflow-y-auto no-scrollbar space-y-3 pr-0.5 text-xs">
               {rightTab === 'format' && (
@@ -2695,29 +2765,30 @@ export const PresentationStudioWorkspace: React.FC = () => {
               )}
             </div>
           </aside>
+          </>
         )}
       </div>
 
       {/* 3. BOTTOM STATUS BAR */}
-      <footer className="neu-surface rounded-2xl px-4 py-1.5 flex flex-wrap items-center justify-between gap-3 text-[11px] shrink-0">
-        <div className="flex items-center gap-3 text-[var(--text-secondary)]">
+      <footer className="neu-surface rounded-2xl px-3 xl:px-4 py-1.5 flex items-center justify-between gap-3 text-[11px] shrink-0 overflow-x-auto no-scrollbar">
+        <div className="flex items-center gap-2 sm:gap-3 text-[var(--text-secondary)] whitespace-nowrap shrink-0">
           <span className="font-mono-tabular font-semibold">
             Slide {activeSlideIndex + 1} / {activeDeck.slides.length}
           </span>
-          <span>·</span>
-          <span>{activeSlide.section || 'Main Deck'}</span>
+          <span className="hidden sm:inline">·</span>
+          <span className="hidden sm:inline">{activeSlide.section || 'Main Deck'}</span>
           <span>·</span>
           <span className="font-mono-tabular">
             {slideWidth} × {slideHeight}px
           </span>
-          <span>·</span>
-          <span className="flex items-center gap-1 text-[var(--status-success)]">
+          <span className="hidden md:inline">·</span>
+          <span className="hidden md:flex items-center gap-1 text-[var(--status-success)]">
             <CheckSquare className="h-3 w-3" />
             {autosaveStatus}
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 whitespace-nowrap shrink-0">
           <button
             type="button"
             onClick={() => setShowGrid((v) => !v)}

@@ -121,7 +121,8 @@ export const CanvasMinimap: React.FC<CanvasMinimapProps> = ({
         ref={svgRef}
         width={MAP_W}
         height={MAP_H}
-        className="neu-inset-sm rounded-xl cursor-crosshair block"
+        className="neu-inset-sm rounded-xl cursor-crosshair block touch-none"
+        onTouchStart={(e) => e.stopPropagation()}
         onPointerDown={(e) => {
           e.stopPropagation();
           draggingRef.current = true;

@@ -144,7 +144,7 @@ export const DirectNodeOverlay: React.FC<DirectNodeOverlayProps> = ({
       ref={svgRef}
       viewBox={`0 0 ${Math.max(1, viewportSize.width)} ${Math.max(1, viewportSize.height)}`}
       data-testid="direct-node-overlay"
-      className="absolute inset-0 h-full w-full z-20 cursor-default"
+      className="absolute inset-0 h-full w-full z-20 cursor-default touch-none"
       onPointerDown={(e) => {
         if (e.button === 2) return;
         e.stopPropagation();
@@ -382,7 +382,7 @@ export const DirectNodeOverlay: React.FC<DirectNodeOverlayProps> = ({
                       <circle
                         cx={wIn.x}
                         cy={wIn.y}
-                        r={12 / camera.zoom}
+                        r={16 / camera.zoom}
                         fill="transparent"
                       />
                       <circle
@@ -430,7 +430,7 @@ export const DirectNodeOverlay: React.FC<DirectNodeOverlayProps> = ({
                       <circle
                         cx={wOut.x}
                         cy={wOut.y}
-                        r={12 / camera.zoom}
+                        r={16 / camera.zoom}
                         fill="transparent"
                       />
                       <circle
@@ -490,7 +490,7 @@ export const DirectNodeOverlay: React.FC<DirectNodeOverlayProps> = ({
                   <circle
                     cx={wAnchor.x}
                     cy={wAnchor.y}
-                    r={12 / camera.zoom}
+                    r={16 / camera.zoom}
                     fill="transparent"
                   />
                   {isSmooth ? (

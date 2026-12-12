@@ -1,7 +1,7 @@
 import React, {Suspense, lazy, useEffect, useState} from 'react';
 import {AnimatePresence, motion} from 'motion/react';
 import {CommandPalette} from './components/common/CommandPalette';
-import {CreovaLogo} from './components/common/CreovaLogo';
+import {CreovaPreloader} from './components/common/CreovaPreloader';
 import {NewProjectModal} from './components/common/NewProjectModal';
 import {ShortcutsModal} from './components/common/ShortcutsModal';
 import {ToastViewport} from './components/common/ToastViewport';
@@ -70,7 +70,12 @@ export default function App() {
 
   useEffect(() => {
     void bootstrap();
-    const timer = window.setTimeout(() => setSplashDone(true), 420);
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const delayMs =
+      useAppStore.getState().settings.reducedMotion || prefersReduced ? 120 : 2580;
+    const timer = window.setTimeout(() => setSplashDone(true), delayMs);
     return () => window.clearTimeout(timer);
   }, [bootstrap]);
 
@@ -148,26 +153,7 @@ export default function App() {
     <>
       <AnimatePresence>
         {(!initialized || !splashDone) && (
-          <motion.div
-            key="creova-splash"
-            initial={{opacity: 1}}
-            exit={{opacity: 0}}
-            transition={{duration: 0.25}}
-            className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[var(--bg-canvas)]"
-          >
-            <motion.div
-              initial={{scale: 0.9, opacity: 0}}
-              animate={{scale: 1, opacity: 1}}
-              transition={{duration: 0.28}}
-              className="neu-surface rounded-3xl p-6 flex flex-col items-center gap-3"
-            >
-              <CreovaLogo size={56} />
-              <div className="font-display text-xl font-bold tracking-tight">CREOVA</div>
-              <div className="text-xs text-[var(--text-secondary)]">
-                Create beyond imagination.
-              </div>
-            </motion.div>
-          </motion.div>
+          <CreovaPreloader reducedMotion={reducedMotion} />
         )}
       </AnimatePresence>
 
