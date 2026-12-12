@@ -1,0 +1,867 @@
+import {expect, test} from '@playwright/test';
+
+test.describe('CREOVA End-to-End Studio Suite', () => {
+  test('switches Light & Colorful Neumorphism themes and persists across reload', async ({page}) => {
+    await page.goto('/');
+    await expect(page.getByRole('heading', {name: 'Dashboard'})).toBeVisible();
+
+    // Verify default light theme attribute
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+
+    // Toggle to Colorful Neumorphism from top bar
+    await page.getByRole('button', {name: /Colorful/i}).click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'colorful');
+
+    // Reload and confirm theme persists without flash
+    await page.reload();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'colorful');
+  });
+
+  test('creates a project, adds & edits canvas objects, saves, reloads, and exports PNG', async ({
+    page,
+  }) => {
+    await page.goto('/');
+
+    // Create new project via New Project modal
+    await page.getByRole('button', {name: /New Project/i}).first().click();
+    const nameInput = page.getByPlaceholder('Enter project name');
+    await nameInput.fill('Playwright Poster');
+    await page.getByRole('button', {name: /Create Canvas/i}).click();
+
+    // Should navigate into Design Canvas
+    await expect(page.getByRole('heading', {name: 'Design Canvas'})).toBeVisible();
+
+    // Click-to-select -> Drag-draw live preview & place Rectangle + Text object on the artboard
+    await page.getByRole('button', {name: 'Shapes, Lines & Arrows'}).click();
+    await page.getByTitle('Add Rectangle').click();
+    const artboard = page.locator('svg.cursor-crosshair').first();
+    const box = await artboard.boundingBox();
+    if (box) {
+      await page.mouse.move(box.x + 80, box.y + 70);
+      await page.mouse.down();
+      await page.mouse.move(box.x + 210, box.y + 160, {steps: 5});
+      await page.mouse.up();
+    }
+    await page.getByTitle('Add Text').click();
+    await artboard.click({position: {x: 240, y: 140}});
+
+    // Check Layers panel updates to show 2 objects
+    await page.getByRole('button', {name: 'Layers'}).click();
+    await expect(page.getByText('Layers (2)')).toBeVisible();
+
+    // Save explicitly
+    await page.getByRole('button', {name: 'Save', exact: true}).click();
+    await expect(page.getByText('Saved locally').first()).toBeVisible();
+
+    // Export PNG and verify download
+    await page.getByRole('button', {name: 'Export', exact: true}).click();
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', {name: /Export PNG/i}).click(),
+    ]);
+    expect(download.suggestedFilename()).toContain('playwright-poster.png');
+
+    // Reload page and confirm project persists in Project Library
+    await page.reload();
+    await page.getByRole('button', {name: /Project Library/i}).first().click();
+    await expect(page.getByRole('heading', {name: 'Project Library'})).toBeVisible();
+    await expect(page.getByText('Playwright Poster').first()).toBeVisible();
+
+    // Verify Dashboard Trash Delete & Restore workflow
+    await page.getByRole('button', {name: /Dashboard/i}).first().click();
+    await page.getByRole('button', {name: 'Delete Playwright Poster'}).click();
+    await page.getByRole('button', {name: /Trash \(1\)/i}).click();
+    await expect(page.getByText('Playwright Poster').first()).toBeVisible();
+    await page.getByRole('button', {name: 'Restore'}).first().click();
+    await page.getByRole('button', {name: /Active \(1\)/i}).click();
+    await expect(page.getByText('Playwright Poster').first()).toBeVisible();
+  });
+
+  test('visits all creative utility workspaces and restores a backup bundle', async ({page}) => {
+    await page.goto('/');
+
+    // Color Lab
+    await page.getByRole('button', {name: /Color Lab/i}).first().click();
+    await expect(page.getByText('Color Inspector')).toBeVisible();
+    await expect(page.getByText('WCAG Contrast Checker')).toBeVisible();
+
+    // Gradient Studio
+    await page.getByRole('button', {name: /Gradient Studio/i}).first().click();
+    await expect(page.getByText('Gradient Controls')).toBeVisible();
+
+    // Typography Lab + Google/Custom Font Manager
+    await page.getByRole('button', {name: /Typography Lab/i}).first().click();
+    await expect(page.getByText('Modular Type Scale')).toBeVisible();
+    await page.getByTitle('Load Google Font or upload custom font (.ttf/.otf/.woff)').first().click();
+    await expect(page.getByText('Google & Custom Fonts')).toBeVisible();
+    await page.getByPlaceholder('Any Google Font (e.g. Syne, Lobster)').first().fill('Poppins');
+    await page.getByRole('button', {name: 'Load', exact: true}).first().click();
+
+    // Mockup Studio
+    await page.getByRole('button', {name: /Mockup Studio/i}).first().click();
+    await expect(page.getByText('Mockup Stage')).toBeVisible();
+
+    // Command Palette (Ctrl+K) -> Project Library -> Backup Export
+    await page.keyboard.press('Control+k');
+    await expect(page.getByRole('dialog', {name: 'Command palette'})).toBeVisible();
+    await page.getByText('Open Project Library').click();
+    await expect(page.getByRole('heading', {name: 'Project Library'})).toBeVisible();
+
+    const [backupDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', {name: /Backup All/i}).click(),
+    ]);
+    expect(backupDownload.suggestedFilename()).toContain('creova-backup-');
+    const backupPath = await backupDownload.path();
+    expect(backupPath).toBeTruthy();
+
+    // Restore the exported backup file cleanly
+    const fileInput = page.locator('input[type="file"][accept=".json"]');
+    await fileInput.setInputFiles(backupPath!);
+    await expect(page.getByText('Full backup restored')).toBeVisible();
+  });
+
+  test('continues functioning while offline', async ({context, page}) => {
+    await page.goto('/');
+    await expect(page.getByRole('heading', {name: 'Dashboard'})).toBeVisible();
+
+    // Wait for Workbox Service Worker to finish precaching and control the page
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.ready;
+      if (!navigator.serviceWorker.controller) {
+        await new Promise<void>((resolve) => {
+          navigator.serviceWorker.addEventListener('controllerchange', () => resolve(), {once: true});
+          setTimeout(resolve, 2500);
+        });
+      }
+    });
+
+    // Simulate offline network state
+    await context.setOffline(true);
+    await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+
+    await expect(page.getByText('Offline', {exact: true})).toBeVisible();
+
+    // Navigate workspaces offline using precached chunks
+    await page.getByRole('button', {name: /Color Lab/i}).first().click();
+    await expect(page.getByText('Color Inspector')).toBeVisible();
+
+    // Reload page completely offline and confirm app boots from SW cache
+    await page.reload();
+    await expect(page.getByRole('heading', {name: 'Dashboard'})).toBeVisible();
+  });
+
+  test('enforces workspace removals, fixed template customization, exact shape placement, and Illustrator Shape Builder', async ({
+    page,
+  }) => {
+    await page.goto('/');
+
+    // Confirm removed workspaces are absent from navigation & dashboard
+    for (const removed of [
+      /Website Builder/i,
+      /Task Manager/i,
+      /Notes & Docs/i,
+      /Asset Workshop/i,
+      /Shadow & Shape Lab/i,
+      /Project Hub/i,
+    ]) {
+      await expect(page.getByRole('button', {name: removed})).toHaveCount(0);
+    }
+
+    // Advanced Dashboard: check live metrics & Canva format filter tabs
+    await expect(page.getByText('What will you design today?')).toBeVisible();
+    await page.getByRole('button', {name: 'CV / Resume', exact: true}).click();
+    await expect(page.getByText('Modern Editorial CV (A4)')).toBeVisible();
+    await page.getByRole('button', {name: 'Logos', exact: true}).click();
+    await expect(page.getByText('Geometric Prism Logo')).toBeVisible();
+
+    // Verify collapsed sidebar toggle keeps icons clearly visible and unclipped
+    await page.getByRole('button', {name: 'Collapse sidebar'}).click();
+    await expect(page.getByRole('button', {name: 'Expand sidebar'})).toBeVisible();
+    await expect(page.getByRole('button', {name: /Design Canvas/i}).first()).toBeVisible();
+
+    // Multi-page Design Canvas: confirm Canva Templates drawer tab was removed & Vector Elements drawer is closed by default
+    await page.getByRole('button', {name: /Design Canvas/i}).first().click();
+    await expect(page.getByTitle('Canva Templates (CV, Logo, Poster)')).toHaveCount(0);
+    await expect(page.getByText('Vector Elements')).toHaveCount(0);
+    await page.getByTitle('Vector Elements & Logo Marks').click();
+    await expect(page.getByText('Vector Elements')).toBeVisible();
+    await page.getByTitle('Vector Elements & Logo Marks').click();
+
+    // Verify exact shape placement + Illustrator Shape Builder mesh grid & freeform merge
+    await page.getByRole('button', {name: 'Shapes, Lines & Arrows'}).click();
+    await page.getByTitle('Add Rectangle').click();
+    const artboard = page.locator('svg.cursor-crosshair').first();
+    const box = (await artboard.boundingBox())!;
+    expect(box).toBeTruthy();
+
+    // Draw Rectangle #1 across (120, 120) -> (260, 220)
+    await page.mouse.move(box.x + 120, box.y + 120);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 260, box.y + 220, {steps: 4});
+    await page.mouse.up();
+
+    // Draw Circle #2 overlapping Rectangle #1
+    await page.getByRole('button', {name: 'Shapes, Lines & Arrows'}).click();
+    await page.getByTitle('Add Circle').click();
+    await page.mouse.move(box.x + 210, box.y + 130);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 330, box.y + 250, {steps: 4});
+    await page.mouse.up();
+
+    await page.getByRole('button', {name: 'Layers'}).click();
+    await expect(page.getByText('Layers (2)')).toBeVisible();
+
+    // Activate Shape Builder (Shift+M) and verify diagonal mesh overlay renders inside both shapes
+    await page.getByTitle(/Shape Builder Tool/i).click();
+    const sbOverlay = page.getByTestId('shape-builder-overlay');
+    await expect(sbOverlay).toBeVisible();
+    expect(await sbOverlay.locator('[data-sb-shape]').count()).toBe(2);
+
+    // Drag along a curved/diagonal trajectory across both overlapping shapes to unite them
+    await page.mouse.move(box.x + 165, box.y + 150);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 215, box.y + 175, {steps: 4});
+    await page.mouse.move(box.x + 265, box.y + 195, {steps: 4});
+    await page.mouse.up();
+
+    await expect(page.getByText('Merged 2 shapes')).toBeVisible();
+    await expect(page.getByText('Layers (1)')).toBeVisible();
+
+    // Page add & confirm Comps/Proto features were removed cleanly
+    await expect(page.getByRole('button', {name: 'Page', exact: true})).toBeVisible();
+    await page.getByRole('button', {name: 'Page', exact: true}).click();
+    await expect(page.getByText('Page 2').first()).toBeVisible();
+    await expect(page.getByRole('button', {name: 'Comps', exact: true})).toHaveCount(0);
+    await expect(page.getByRole('button', {name: 'Proto', exact: true})).toHaveCount(0);
+    await expect(page.getByRole('button', {name: 'Preview', exact: true})).toHaveCount(0);
+    await expect(page.getByRole('button', {name: 'Start Frame', exact: true})).toHaveCount(0);
+
+    // Templates & Bulk Studio: open, filter Posters & Customize a template cleanly into Canvas
+    await page.getByRole('button', {name: /Templates & Bulk/i}).first().click();
+    await expect(page.getByText('Editable Templates & Bulk Studio')).toBeVisible();
+    await page.getByRole('button', {name: 'Posters', exact: true}).click();
+    await expect(page.getByText('Design Exhibition Poster').first()).toBeVisible();
+    await page.getByRole('button', {name: 'Customize'}).first().click();
+    await expect(page.getByRole('heading', {name: 'Design Canvas'})).toBeVisible();
+    await page.getByRole('button', {name: 'Layers'}).click();
+    await expect(page.getByText(/Layers \(\d+\)/)).toBeVisible();
+
+    // Return to Templates & Bulk to verify Bulk CSV dialog
+    await page.getByRole('button', {name: /Templates & Bulk/i}).first().click();
+    await page.getByRole('button', {name: /Bulk CSV Create/i}).click();
+    await expect(page.getByRole('dialog', {name: 'Bulk CSV design generator'})).toBeVisible();
+    await page.getByRole('button', {name: 'Close', exact: true}).click();
+
+    // Brand Kit & Tokens
+    await page.getByRole('button', {name: /Brand Kit & Tokens/i}).first().click();
+    await expect(page.getByRole('heading', {name: 'Design Tokens', exact: true})).toBeVisible();
+  });
+
+  test('exercises professional Presentation Studio suite: insert objects, edit charts/themes, export PPTX/PDF, and present', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.getByRole('button', {name: /Presentation Studio/i}).first().click();
+
+    await expect(page.getByRole('button', {name: 'Present', exact: true})).toBeVisible();
+    await expect(page.getByRole('button', {name: 'Reset Layout'})).toBeVisible();
+
+    // Insert Text, Chart, and Table onto the active slide
+    await page.getByRole('button', {name: 'Text', exact: true}).click();
+    await page.getByRole('button', {name: 'Chart', exact: true}).click();
+    await page.getByRole('button', {name: 'Edit Chart Spreadsheet Data'}).click();
+    await expect(page.getByRole('dialog', {name: 'Chart Data Spreadsheet Editor'})).toBeVisible();
+    await page.getByRole('dialog', {name: 'Chart Data Spreadsheet Editor'}).getByRole('button').first().click();
+
+    await page.getByRole('button', {name: 'Table', exact: true}).click();
+    await page.getByRole('button', {name: '+ Row'}).click();
+
+    // Undo / Redo works
+    await page.getByTitle('Undo (Ctrl+Z)').click();
+
+    // Apply a Presentation Theme across all slides
+    await page.getByRole('button', {name: 'Themes', exact: true}).click();
+    await expect(page.getByRole('dialog', {name: 'Presentation Themes and Templates'})).toBeVisible();
+    await page.getByRole('button', {name: 'Apply to All Slides'}).first().click();
+
+    // Export genuine PPTX deck
+    await page.getByRole('button', {name: 'Export', exact: true}).click();
+    await expect(page.getByRole('dialog', {name: 'Export Presentation'})).toBeVisible();
+    const [pptxDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', {name: /Download PPTX/i}).click(),
+    ]);
+    expect(pptxDownload.suggestedFilename()).toContain('.pptx');
+
+    // Export genuine PDF deck
+    await page.getByRole('button', {name: 'Export', exact: true}).click();
+    await page.getByRole('button', {name: /PDF Print Document/i}).click();
+    const [pdfDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', {name: /Download PDF/i}).click(),
+    ]);
+    expect(pdfDownload.suggestedFilename()).toContain('.pdf');
+
+    // Fullscreen Present + Presenter View + Navigation
+    await page.getByRole('button', {name: 'Present', exact: true}).click();
+    const dialog = page.getByRole('dialog', {name: 'Fullscreen presentation mode'});
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', {name: 'Next', exact: true}).click();
+    await expect(dialog.getByText('Slide 2 /')).toBeVisible();
+    await dialog.getByRole('button', {name: 'Presenter View', exact: true}).click();
+    await expect(dialog.getByText('Next Slide')).toBeVisible();
+    await dialog.getByLabel('Exit presentation').click();
+
+    // Upgraded Presentation Studio Infinite Canvas: Minimap removed, Tool Dock, Drag-Draw, Floating Toolbar & Design-Canvas-style Zoom Tool
+    await expect(page.getByTestId('slide-canvas-tool-dock')).toBeVisible();
+    await expect(page.getByTestId('slide-minimap')).toHaveCount(0);
+    await expect(page.getByTestId('slide-tool-zoom')).toBeVisible();
+    const slideZoomBadge = page.getByTestId('slide-zoom-indicator');
+    await expect(slideZoomBadge).toBeVisible();
+
+    await page.getByTestId('slide-tool-draw-rect').click();
+    const slideStage = page.getByTestId('slide-canvas-stage');
+    const stBox = (await slideStage.boundingBox())!;
+    await page.mouse.move(stBox.x + 260, stBox.y + 180);
+    await page.mouse.down();
+    await page.mouse.move(stBox.x + 410, stBox.y + 270, {steps: 4});
+    await page.mouse.up();
+    // Floating toolbar stays hidden on left-click/draw so top rotation handle is unobstructed
+    await expect(page.getByTestId('slide-floating-toolbar')).toHaveCount(0);
+    // Continuous multi-draw: draw-rect stays active so user can draw a second rect directly
+    await page.mouse.move(stBox.x + 80, stBox.y + 180);
+    await page.mouse.down();
+    await page.mouse.move(stBox.x + 170, stBox.y + 240, {steps: 4});
+    await page.mouse.up();
+    await page.keyboard.press('v');
+    // Right-clicking empty slide opens context menu without floating toolbar
+    await page.mouse.click(stBox.x + 20, stBox.y + 20);
+    await page.mouse.click(stBox.x + 20, stBox.y + 20, {button: 'right'});
+    await expect(page.getByTestId('slide-context-menu')).toBeVisible();
+    await expect(page.getByTestId('slide-floating-toolbar')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    // Right-clicking an unselected element selects it and reveals slide-floating-toolbar
+    await page.mouse.click(stBox.x + 120, stBox.y + 210, {button: 'right'});
+    await expect(page.getByTestId('slide-floating-toolbar')).toBeVisible();
+    await page.mouse.click(stBox.x + 20, stBox.y + 20);
+
+    // Verify Zoom Tool (Z): click zooms in, Alt+click zooms out, and zoom preset menu switches to 100%
+    const zoomBefore = parseInt((await slideZoomBadge.textContent()) || '0', 10);
+    await page.getByTestId('slide-tool-zoom').click();
+    await page.mouse.click(stBox.x + 200, stBox.y + 160);
+    const zoomInVal = parseInt((await slideZoomBadge.textContent()) || '0', 10);
+    expect(zoomInVal).toBeGreaterThan(zoomBefore);
+
+    await page.keyboard.down('Alt');
+    await page.mouse.click(stBox.x + 200, stBox.y + 160);
+    await page.keyboard.up('Alt');
+    const zoomOutVal = parseInt((await slideZoomBadge.textContent()) || '0', 10);
+    expect(zoomOutVal).toBeLessThan(zoomInVal);
+
+    await slideZoomBadge.click();
+    await expect(page.getByTestId('slide-zoom-menu')).toBeVisible();
+    await page.getByRole('button', {name: 'Zoom to 100%'}).click();
+    await expect(slideZoomBadge).toHaveText('100%');
+  });
+
+  test('infinite canvas pan/zoom, minimap, multi-artboards, shortcuts, group/lock, and 5-object scene', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error' && msg.text().includes('same key')) {
+        errors.push(msg.text());
+      }
+    });
+
+    await page.goto('/');
+    await page.getByRole('button', {name: /Design Canvas/i}).first().click();
+    await expect(page.getByRole('heading', {name: 'Design Canvas'})).toBeVisible();
+
+    // Minimap and Zoom controls are visible
+    const minimap = page.getByTestId('canvas-minimap');
+    await expect(minimap).toBeVisible();
+
+    const zoomBadge = page.getByTestId('canvas-zoom-indicator');
+    const beforeZoomText = await zoomBadge.textContent();
+    await page.getByRole('button', {name: 'Zoom in', exact: true}).click();
+    const afterZoomText = await zoomBadge.textContent();
+    expect(afterZoomText).not.toBe(beforeZoomText);
+
+    // Reset zoom via Ctrl+0
+    await page.keyboard.press('Control+0');
+    await expect(zoomBadge).toHaveText('100%');
+
+    // Space + drag pan across viewport works cleanly without error
+    const viewport = page.getByTestId('infinite-canvas-viewport');
+    const vpBox = (await viewport.boundingBox())!;
+    await page.keyboard.down('Space');
+    await page.mouse.move(vpBox.x + vpBox.width / 2, vpBox.y + vpBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(vpBox.x + vpBox.width / 2 + 90, vpBox.y + vpBox.height / 2 + 50, {
+      steps: 4,
+    });
+    await page.mouse.up();
+    await page.keyboard.up('Space');
+
+    // Add a second Artboard side-by-side and verify Minimap updates artboard count
+    await page.getByRole('button', {name: 'Page', exact: true}).click();
+    await expect(page.getByText('2 artboards')).toBeVisible();
+
+    // Draw two rectangles, duplicate with Ctrl+D, group with Ctrl+G, lock in Layers, verify shortcuts dialog
+    await page.getByRole('button', {name: 'Shapes, Lines & Arrows'}).click();
+    await page.getByTitle('Add Rectangle').click();
+    const drawOverlay = page.locator('svg.cursor-crosshair').first();
+    const dBox = (await drawOverlay.boundingBox())!;
+    await page.mouse.move(dBox.x + 120, dBox.y + 120);
+    await page.mouse.down();
+    await page.mouse.move(dBox.x + 220, dBox.y + 190, {steps: 3});
+    await page.mouse.up();
+
+    // Floating selection toolbar is NOT shown automatically (keeps rotation handle clear)
+    await expect(page.getByTestId('floating-selection-toolbar')).toHaveCount(0);
+    await page.keyboard.press('v');
+    // Deselect first, then right-click empty canvas in Select mode
+    await page.mouse.click(dBox.x + 40, dBox.y + 40);
+    await page.mouse.click(dBox.x + 40, dBox.y + 40, {button: 'right'});
+    await expect(page.getByTestId('canvas-context-menu')).toBeVisible();
+    await expect(page.getByRole('button', {name: 'Fit Artboard to Viewport'})).toBeVisible();
+    await page.keyboard.press('Escape');
+    // Right-click unselected shape in Select mode -> selects shape & reveals floating-selection-toolbar
+    await page.mouse.click(dBox.x + 170, dBox.y + 155, {button: 'right'});
+    const canvasCtx = page.getByTestId('canvas-context-menu');
+    await expect(canvasCtx).toBeVisible();
+    await expect(canvasCtx.getByTestId('floating-selection-toolbar')).toBeVisible();
+    // Action inside right-click context menu works cleanly
+    await canvasCtx.getByRole('button', {name: 'Duplicate (Ctrl+D)'}).click();
+    await expect(canvasCtx).toHaveCount(0);
+    await page.getByRole('button', {name: 'Layers'}).click();
+    await expect(page.getByText('Layers (2)')).toBeVisible();
+
+    // Group via Ctrl+A then Ctrl+G
+    await page.keyboard.press('Control+a');
+    await page.keyboard.press('Control+g');
+    await expect(page.getByText('Layers (1)')).toBeVisible();
+
+    // Lock the Group layer and verify Undo reverts cleanly
+    await page.getByTitle('Lock layer').first().click();
+    await page.keyboard.press('Control+z');
+
+    // Keyboard shortcuts modal via button
+    await page.getByRole('button', {name: 'Keyboard shortcuts'}).click();
+    await expect(page.getByRole('dialog', {name: 'Keyboard shortcuts'})).toBeVisible();
+    await page.getByLabel('Close shortcuts dialog').click();
+
+    // Verify 5-object scene persistence across IndexedDB reload
+    await page.evaluate(async () => {
+      const req = indexedDB.open('creova_studio_db');
+      await new Promise<void>((resolve, reject) => {
+        req.onsuccess = () => {
+          const idb = req.result;
+          const tx = idb.transaction('documents', 'readwrite');
+          const store = tx.objectStore('documents');
+          const allReq = store.getAll();
+          allReq.onsuccess = () => {
+            const docs = allReq.result as Array<Record<string, unknown>>;
+            const doc = docs[0];
+            if (!doc) {
+              resolve();
+              return;
+            }
+            const objs = Array.from({length: 5}, (_, i) => ({
+              type: 'Rect',
+              version: '7.4.0',
+              originX: 'left',
+              originY: 'top',
+              left: 80 + i * 90,
+              top: 120,
+              width: 64,
+              height: 48,
+              fill: i % 2 === 0 ? '#8174D9' : '#C6F1DF',
+              creovaId: `scene-${i}`,
+              creovaName: `Node ${i}`,
+            }));
+            const pages = (doc.pages as Array<Record<string, unknown>>) || [];
+            if (pages[0]) {
+              pages[0].fabricJson = JSON.stringify({version: '7.4.0', objects: objs});
+            }
+            doc.fabricJson = JSON.stringify({version: '7.4.0', objects: objs});
+            store.put(doc);
+          };
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        };
+        req.onerror = () => reject(req.error);
+      });
+    });
+
+    await page.reload();
+    await page.getByRole('button', {name: /Design Canvas/i}).first().click();
+    await page.getByRole('button', {name: 'Layers'}).click();
+    await expect(page.getByText('Layers (5)')).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
+
+  test('advanced corner radius system controls all shape types, every individual corner, styles, and live canvas handles', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.goto('/');
+    await page.getByRole('button', {name: /Design Canvas/i}).first().click();
+    await expect(page.getByRole('heading', {name: 'Design Canvas'})).toBeVisible();
+
+    // 1. Draw a Rectangle -> open Split Independent Corners -> customize individual corners + Chamfer style
+    await page.getByRole('button', {name: 'Shapes, Lines & Arrows'}).click();
+    await page.getByTitle('Add Rectangle').click();
+    let drawOverlay = page.locator('svg.cursor-crosshair').first();
+    let dBox = (await drawOverlay.boundingBox())!;
+    await page.mouse.move(dBox.x + 120, dBox.y + 120);
+    await page.mouse.down();
+    await page.mouse.move(dBox.x + 320, dBox.y + 240, {steps: 4});
+    await page.mouse.up();
+    await page.keyboard.press('v');
+
+    const cornerPanel = page.getByTestId('corner-radius-panel');
+    await expect(cornerPanel).toBeVisible();
+    await expect(cornerPanel.getByText('4 corners')).toBeVisible();
+
+    // Drag Live Corner Handle on the canvas directly
+    const liveOverlay = page.getByTestId('live-corner-handles-overlay');
+    await expect(liveOverlay).toBeVisible();
+    const handle0 = page.getByTestId('live-corner-handle-0');
+    const hBox = (await handle0.boundingBox())!;
+    await page.mouse.move(hBox.x + hBox.width / 2, hBox.y + hBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(hBox.x + 22, hBox.y + 22, {steps: 3});
+    await page.mouse.up();
+
+    // Switch to Independent Corners and set Top-Left = 42, Top-Right = 0, Style = Chamfer
+    await cornerPanel.getByRole('button', {name: 'Toggle independent corners'}).click();
+    const tlInput = cornerPanel.getByLabel('Top-Left corner radius');
+    await tlInput.fill('42');
+    await tlInput.dispatchEvent('change');
+    const trInput = cornerPanel.getByLabel('Top-Right corner radius');
+    await trInput.fill('0');
+    await trInput.dispatchEvent('change');
+    await cornerPanel.getByRole('button', {name: 'Chamfer'}).click();
+
+    // 2. Draw a 5-Point Star -> verify 10 pts Star detection, Outer Tips + Inner Valleys sliders, and Squircle style
+    await page.getByRole('button', {name: 'Shapes, Lines & Arrows'}).click();
+    await page.getByTitle('Add Star').click();
+    drawOverlay = page.locator('svg.cursor-crosshair').first();
+    dBox = (await drawOverlay.boundingBox())!;
+    await page.mouse.move(dBox.x + 380, dBox.y + 120);
+    await page.mouse.down();
+    await page.mouse.move(dBox.x + 540, dBox.y + 280, {steps: 4});
+    await page.mouse.up();
+
+    await expect(cornerPanel.getByText('10 pts · Star')).toBeVisible();
+    await cornerPanel.getByRole('button', {name: 'Squircle'}).click();
+    await cornerPanel.getByRole('button', {name: 'Toggle independent corners'}).click();
+    await expect(cornerPanel.getByLabel('Star outer tips radius')).toBeVisible();
+    await expect(cornerPanel.getByLabel('Star inner valleys radius')).toBeVisible();
+    await expect(cornerPanel.getByLabel('Tip 1 corner radius')).toBeVisible();
+    await expect(cornerPanel.getByLabel('Valley 1 corner radius')).toBeVisible();
+
+    const tipInput = cornerPanel.getByLabel('Tip 1 corner radius');
+    await tipInput.fill('14');
+    await tipInput.dispatchEvent('change');
+    const valleyInput = cornerPanel.getByLabel('Valley 1 corner radius');
+    await valleyInput.fill('8');
+    await valleyInput.dispatchEvent('change');
+
+    // 3. Draw a Pentagon -> verify 5 corners + Scoop style & persistence across reload
+    await page.getByRole('button', {name: 'Shapes, Lines & Arrows'}).click();
+    await page.getByTitle('Add Pentagon').click();
+    drawOverlay = page.locator('svg.cursor-crosshair').first();
+    dBox = (await drawOverlay.boundingBox())!;
+    await page.mouse.move(dBox.x + 180, dBox.y + 260);
+    await page.mouse.down();
+    await page.mouse.move(dBox.x + 310, dBox.y + 390, {steps: 4});
+    await page.mouse.up();
+
+    await expect(cornerPanel.getByText('5 corners')).toBeVisible();
+    await cornerPanel.getByRole('button', {name: 'Scoop'}).click();
+    const uniInput = cornerPanel.getByLabel('Uniform corner radius', {exact: true});
+    await uniInput.fill('18');
+
+    // Save, reload, and verify all 3 custom-cornered objects persist cleanly
+    await page.getByRole('button', {name: 'Save', exact: true}).click();
+    await expect(page.getByText('· Saved locally')).toBeVisible();
+    await page.reload();
+    await page.getByRole('button', {name: /Design Canvas/i}).first().click();
+    await page.getByRole('button', {name: 'Layers'}).click();
+    await expect(page.getByText('Layers (3)')).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
+
+  test('direct multi-corner selection, parametric Arc, planar Divide boolean, Direct Node Selection (A), and SVG export warnings', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.goto('/');
+    await page.getByRole('button', {name: /Design Canvas/i}).first().click();
+    await expect(page.getByRole('heading', {name: 'Design Canvas'})).toBeVisible();
+
+    // 1. Draw a Rectangle and directly select specific corners (Top-Left + Bottom-Right)
+    await page.getByRole('button', {name: 'Shapes, Lines & Arrows'}).click();
+    await page.getByTitle('Add Rectangle').click();
+    let drawOverlay = page.locator('svg.cursor-crosshair').first();
+    let dBox = (await drawOverlay.boundingBox())!;
+    await page.mouse.move(dBox.x + 100, dBox.y + 100);
+    await page.mouse.down();
+    await page.mouse.move(dBox.x + 300, dBox.y + 240, {steps: 4});
+    await page.mouse.up();
+    await page.keyboard.press('v');
+
+    const cornerSelector = page.getByTestId('direct-corner-selector');
+    await expect(cornerSelector).toBeVisible();
+
+    await cornerSelector.getByRole('button', {name: 'Select corner Top-Left'}).click();
+    await cornerSelector.getByRole('button', {name: 'Select corner Bottom-Right'}).click();
+
+    await expect(page.getByTestId('live-corner-handle-0')).toHaveAttribute('data-corner-selected', 'true');
+    await expect(page.getByTestId('live-corner-handle-2')).toHaveAttribute('data-corner-selected', 'true');
+    await expect(page.getByTestId('live-corner-handle-1')).toHaveAttribute('data-corner-selected', 'false');
+
+    const selRadiusInput = cornerSelector.getByLabel('Selected corners radius', {exact: true});
+    await selRadiusInput.fill('38');
+    await selRadiusInput.dispatchEvent('change');
+
+    // Exercise custom neumorphic NumberStepper Increase/Decrease buttons
+    const selStepper = selRadiusInput.locator('..').locator('..');
+    await selStepper.getByRole('button', {name: 'Increase'}).click();
+    await expect(selRadiusInput).toHaveValue('39');
+    await selStepper.getByRole('button', {name: 'Decrease'}).click();
+    await expect(selRadiusInput).toHaveValue('38');
+
+    // Switch to Independent breakdown and verify ONLY TL & BR updated to 38 while TR & BL remain 16
+    const cornerPanel = page.getByTestId('corner-radius-panel');
+    await expect(cornerPanel.getByLabel('Top-Left corner radius')).toHaveValue('38');
+    await expect(cornerPanel.getByLabel('Top-Right corner radius')).toHaveValue('16');
+    await expect(cornerPanel.getByLabel('Bottom-Right corner radius')).toHaveValue('38');
+    await expect(cornerPanel.getByLabel('Bottom-Left corner radius')).toHaveValue('16');
+
+    // Clicking a canvas corner handle directly selects only that handle
+    const handle1 = page.getByTestId('live-corner-handle-1');
+    const h1Box = (await handle1.boundingBox())!;
+    await page.mouse.click(h1Box.x + h1Box.width / 2, h1Box.y + h1Box.height / 2);
+    await expect(page.getByTestId('live-corner-handle-1')).toHaveAttribute('data-corner-selected', 'true');
+    await expect(page.getByTestId('live-corner-handle-0')).toHaveAttribute('data-corner-selected', 'false');
+
+    // 2. Draw a parametric Arc and adjust its live parameters panel
+    await page.getByRole('button', {name: 'Shapes, Lines & Arrows'}).click();
+    await page.getByTitle('Add Arc').click();
+    drawOverlay = page.locator('svg.cursor-crosshair').first();
+    dBox = (await drawOverlay.boundingBox())!;
+    await page.mouse.move(dBox.x + 360, dBox.y + 100);
+    await page.mouse.down();
+    await page.mouse.move(dBox.x + 500, dBox.y + 240, {steps: 4});
+    await page.mouse.up();
+
+    await expect(page.getByTestId('primitive-params-panel')).toBeVisible();
+
+    // 3. Draw an overlapping Rectangle over the first Rectangle -> Planar Divide boolean
+    await page.getByRole('button', {name: 'Shapes, Lines & Arrows'}).click();
+    await page.getByTitle('Add Rectangle').click();
+    drawOverlay = page.locator('svg.cursor-crosshair').first();
+    dBox = (await drawOverlay.boundingBox())!;
+    await page.mouse.move(dBox.x + 180, dBox.y + 140);
+    await page.mouse.down();
+    await page.mouse.move(dBox.x + 340, dBox.y + 260, {steps: 4});
+    await page.mouse.up();
+
+    // Select all objects & execute Divide boolean across overlapping geometry
+    await page.keyboard.press('Control+a');
+    await page.getByTestId('boolean-ops-panel').getByRole('button', {name: 'divide'}).click();
+    await page.getByRole('button', {name: 'Layers'}).click();
+    await expect(page.getByText(/Layers \([3-9]\)/)).toBeVisible();
+
+    // Click first layer in Layers panel (guaranteed Path), return to Props tab, activate Direct Node Selection Tool (A)
+    await page.getByText(/divide Piece 1/i).first().click();
+    await page.getByRole('button', {name: 'Props', exact: true}).click();
+    await page.getByRole('button', {name: 'Direct Node Selection Tool'}).click();
+    const nodeOverlay = page.getByTestId('direct-node-overlay');
+    await expect(nodeOverlay).toBeVisible();
+    const anchor0 = page.getByTestId('node-anchor-0-0');
+    await expect(anchor0).toBeVisible();
+    const a0Box = (await anchor0.boundingBox())!;
+    await page.mouse.click(a0Box.x + a0Box.width / 2, a0Box.y + a0Box.height / 2);
+    await expect(nodeOverlay.locator('[data-node-selected="true"]')).toHaveCount(1);
+    await expect(page.getByText(/Direct Node Tool \(1 selected\)/)).toBeVisible();
+    await page.keyboard.press('ArrowRight');
+
+    // Verify unedited anchor 1 stays anchored when dragging anchor 0 outward
+    const anchor1 = page.getByTestId('node-anchor-0-1');
+    const a1Before = (await anchor1.boundingBox())!;
+    await page.mouse.move(a0Box.x + a0Box.width / 2, a0Box.y + a0Box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(a0Box.x + a0Box.width / 2 - 28, a0Box.y + a0Box.height / 2 - 22, {steps: 4});
+    await page.mouse.up();
+    const a1After = (await anchor1.boundingBox())!;
+    expect(Math.abs(a1After.x - a1Before.x)).toBeLessThanOrEqual(4);
+    expect(Math.abs(a1After.y - a1Before.y)).toBeLessThanOrEqual(4);
+
+    // Click empty canvas and drag anchor 1 to verify Direct Node Mode stays active across sequential edits
+    await page.mouse.click(a0Box.x - 50, a0Box.y - 50);
+    await expect(nodeOverlay).toBeVisible();
+    const a1Box = (await anchor1.boundingBox())!;
+    await page.mouse.move(a1Box.x + a1Box.width / 2, a1Box.y + a1Box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(a1Box.x + a1Box.width / 2 + 18, a1Box.y + a1Box.height / 2 - 14, {steps: 3});
+    await page.mouse.up();
+    await expect(nodeOverlay).toBeVisible();
+
+    // Return to Select tool, enable Inner Shadow, and inspect SVG Export compatibility warnings
+    await page.keyboard.press('v');
+    await page.getByText('Inner Shadow').click();
+    await page.getByRole('button', {name: 'Export', exact: true}).click();
+    await page.getByRole('button', {name: 'svg', exact: true}).click();
+    await expect(page.getByTestId('svg-export-warnings')).toBeVisible();
+    await page.getByRole('button', {name: 'Close export modal'}).click();
+
+    // Custom numeric input beyond slider limits (Warp Skew X max slider ±45 -> type 75)
+    const skewCustomInput = page.getByLabel('Warp skew X degrees');
+    await skewCustomInput.fill('75');
+    await expect(skewCustomInput).toHaveValue('75');
+
+    // Direct Edit Nodes on Canvas stays active across multiple node edits & empty canvas clicks until Done
+    await page.getByRole('button', {name: 'Direct Edit Nodes on Canvas'}).click();
+    await expect(nodeOverlay).toBeVisible();
+    const n0 = page.getByTestId('node-anchor-0-0');
+    const n0Box = (await n0.boundingBox())!;
+    await page.mouse.move(n0Box.x + n0Box.width / 2, n0Box.y + n0Box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(n0Box.x - 14, n0Box.y - 10, {steps: 3});
+    await page.mouse.up();
+    await expect(nodeOverlay).toBeVisible();
+    // Click empty area inside node overlay (away from minimap) -> remains in node edit mode!
+    const vpRect = (await page.getByTestId('infinite-canvas-viewport').boundingBox())!;
+    await page.mouse.click(vpRect.x + 80, vpRect.y + 80);
+    await expect(nodeOverlay).toBeVisible();
+    const n1 = page.getByTestId('node-anchor-0-1');
+    const n1Box = (await n1.boundingBox())!;
+    await page.mouse.move(n1Box.x + n1Box.width / 2, n1Box.y + n1Box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(n1Box.x + 12, n1Box.y - 8, {steps: 3});
+    await page.mouse.up();
+    await expect(nodeOverlay).toBeVisible();
+    await page.getByRole('button', {name: 'Done Editing Canvas Nodes'}).click();
+    await expect(nodeOverlay).toHaveCount(0);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('applies neumorphic pillow style only on active sidebar nav and opens Studio Help & Shortcuts modal', async ({
+    page,
+  }) => {
+    await page.goto('/');
+
+    // Active nav button uses .neu-nav-pillow while inactive nav buttons do not
+    const dashboardBtn = page.getByRole('button', {name: 'Dashboard'}).first();
+    await expect(dashboardBtn).toHaveClass(/neu-nav-pillow/);
+    const settingsBtn = page.getByRole('button', {name: 'Settings'}).first();
+    await expect(settingsBtn).not.toHaveClass(/neu-nav-pillow/);
+
+    // Help & Guide button sits below Settings and opens Studio Help & Shortcuts modal
+    const helpBtn = page.getByTestId('sidebar-help-btn');
+    await expect(helpBtn).toBeVisible();
+    const sBox = (await settingsBtn.boundingBox())!;
+    const hBox = (await helpBtn.boundingBox())!;
+    expect(hBox.y).toBeGreaterThan(sBox.y);
+
+    await helpBtn.click();
+    const helpModal = page.getByTestId('studio-help-modal');
+    await expect(helpModal).toBeVisible();
+    await expect(helpModal.getByRole('heading', {name: 'Design Canvas'})).toBeVisible();
+    await expect(helpModal.getByRole('heading', {name: 'Brand Kit & Tokens'})).toBeVisible();
+    await expect(helpModal.getByRole('heading', {name: 'Color Lab'})).toBeVisible();
+
+    await helpModal.getByRole('button', {name: /Keyboard Shortcuts/i}).click();
+    await expect(helpModal.getByRole('heading', {name: 'Pen & Direct Node Editing'})).toBeVisible();
+    await expect(helpModal.getByRole('heading', {name: 'Presentation Studio'})).toBeVisible();
+    await helpModal.getByLabel('Close help modal').click();
+    await expect(helpModal).toHaveCount(0);
+  });
+
+  test('supports continuous multi-draw, custom slider numbers beyond range max, and persistent node editing on canvas', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.goto('/');
+    await page.getByRole('button', {name: /Design Canvas/i}).first().click();
+
+    // Custom numeric input beyond slider max (Snap Sensitivity max=18 -> enter 45)
+    const snapInput = page.getByLabel('Snap sensitivity px', {exact: true});
+    await snapInput.fill('45');
+    await snapInput.blur();
+    await expect(snapInput).toHaveValue('45');
+
+    // Continuous multi-draw: draw two rectangles sequentially without re-picking tool
+    await page.getByRole('button', {name: 'Shapes, Lines & Arrows'}).click();
+    await page.getByTitle('Add Rectangle').click();
+    const drawOverlay = page.locator('svg.cursor-crosshair').first();
+    const box = (await drawOverlay.boundingBox())!;
+
+    await page.mouse.move(box.x + 120, box.y + 120);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 240, box.y + 210, {steps: 3});
+    await page.mouse.up();
+
+    // Immediately draw second rectangle while tool stays active
+    await page.mouse.move(box.x + 280, box.y + 140);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 400, box.y + 240, {steps: 3});
+    await page.mouse.up();
+
+    await page.keyboard.press('v');
+    await page.getByRole('button', {name: 'Layers'}).click();
+    await expect(page.getByText('Layers (2)')).toBeVisible();
+
+    // Convert last rectangle to Vector Path and enter Direct Edit Nodes on Canvas
+    await page.getByRole('button', {name: 'Props', exact: true}).click();
+    await page.getByRole('button', {name: 'Convert to Path'}).click();
+    const nodeOverlay = page.getByTestId('direct-node-overlay');
+    await expect(nodeOverlay).toBeVisible();
+
+    // Edit anchor 0, click empty space, edit anchor 1, undo -> stays in Node Edit Mode until Done
+    const a0 = (await page.getByTestId('node-anchor-0-0').boundingBox())!;
+    await page.mouse.move(a0.x + a0.width / 2, a0.y + a0.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(a0.x - 16, a0.y - 16, {steps: 3});
+    await page.mouse.up();
+    await expect(nodeOverlay).toBeVisible();
+
+    await page.mouse.click(box.x + 40, box.y + 40);
+    await expect(nodeOverlay).toBeVisible();
+
+    const a1 = (await page.getByTestId('node-anchor-0-1').boundingBox())!;
+    await page.mouse.move(a1.x + a1.width / 2, a1.y + a1.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(a1.x + 20, a1.y - 12, {steps: 3});
+    await page.mouse.up();
+    await expect(nodeOverlay).toBeVisible();
+
+    await page.keyboard.press('Control+z');
+    await expect(nodeOverlay).toBeVisible();
+
+    // Only exits when user clicks Done Editing Canvas Nodes
+    await page.getByRole('button', {name: 'Done Editing Canvas Nodes'}).click();
+    await expect(nodeOverlay).toHaveCount(0);
+
+    expect(errors).toEqual([]);
+  });
+});
+
+
+

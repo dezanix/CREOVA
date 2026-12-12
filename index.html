@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CREOVA — Create beyond imagination</title>
+    <meta name="description" content="CREOVA — Create beyond imagination. Offline-first Neumorphic creative design workspace." />
+    <meta property="og:title" content="CREOVA — Create beyond imagination" />
+    <meta property="og:description" content="CREOVA — Create beyond imagination. Offline-first Neumorphic creative design workspace." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#E9ECF2" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="CREOVA" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <script>
+      (function () {
+        try {
+          var theme = localStorage.getItem('creova-theme') || 'light';
+          var accent = localStorage.getItem('creova-accent') || '';
+          var density = localStorage.getItem('creova-density') || 'comfortable';
+          var reduced = localStorage.getItem('creova-reduced-motion') === 'true';
+          var root = document.documentElement;
+          root.setAttribute('data-theme', theme === 'colorful' ? 'colorful' : 'light');
+          root.setAttribute('data-density', density);
+          if (reduced) root.setAttribute('data-reduced-motion', 'true');
+          if (accent) root.style.setProperty('--creova-accent-override', accent);
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) {
+            meta.setAttribute('content', theme === 'colorful' ? '#EAE6F8' : '#E9ECF2');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
