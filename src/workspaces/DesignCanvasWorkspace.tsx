@@ -176,6 +176,7 @@ import {
 } from '../utils/vectorPrimitives';
 import {
   applyCornerConfigOnCanvas,
+  applyDeltaToSelectedCorners,
   applyRadiusToSelectedCorners,
   computeLiveCornerHandles,
   type CornerConfig,
@@ -240,7 +241,23 @@ const ILLUSTRATOR_SELECTION_CHROME = {
 };
 
 function applyIllustratorSelectionStyle(obj: FabricObject): void {
-  obj.set(ILLUSTRATOR_SELECTION_CHROME);
+  const isVectorHitShape = [
+    'path',
+    'polygon',
+    'triangle',
+    'circle',
+    'ellipse',
+    'rect',
+    'polyline',
+    'line',
+  ].includes(obj.type || '');
+  const hasVisibleFill = Boolean(
+    obj.fill && obj.fill !== 'transparent' && obj.fill !== 'none'
+  );
+  obj.set({
+    ...ILLUSTRATOR_SELECTION_CHROME,
+    ...(isVectorHitShape ? {perPixelTargetFind: hasVisibleFill} : {}),
+  });
   const mtr = obj.controls?.mtr;
   if (mtr) {
     mtr.offsetY = -24;
@@ -370,6 +387,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
   const [deepParentName, setDeepParentName] = useState<string | null>(null);
   const [inspectorRevision, setInspectorRevision] = useState(0);
   const [selectedCornerIndices, setSelectedCornerIndices] = useState<number[]>([]);
+  const [cornerMultiSelectMode, setCornerMultiSelectMode] = useState(false);
   const [hoveredCornerIndex, setHoveredCornerIndex] = useState<number | null>(null);
   const [selectedAnchorRefs, setSelectedAnchorRefs] = useState<AnchorRef[]>([]);
   const [showGradientHandles, setShowGradientHandles] = useState(false);
@@ -377,6 +395,8 @@ export const DesignCanvasWorkspace: React.FC = () => {
   const suppressSelectionClearRef = useRef(false);
   const [isObjectTransforming, setIsObjectTransforming] = useState(false);
   const isTransformingRef = useRef(false);
+  const [isCornerDragging, setIsCornerDragging] = useState(false);
+  const isCornerDraggingRef = useRef(false);
   const [cornerDragHud, setCornerDragHud] = useState<{
     handleIndex: number;
     label: string;
@@ -1089,6 +1109,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
       if (nextCid !== lastSelectedCreovaIdRef.current) {
         lastSelectedCreovaIdRef.current = nextCid;
         setSelectedCornerIndices([]);
+        setCornerMultiSelectMode(false);
         setSelectedAnchorRefs([]);
         setShowGradientHandles(false);
       }
@@ -1109,6 +1130,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
       setSelectedObject(null);
       setSelectedIds([]);
       setSelectedCornerIndices([]);
+      setCornerMultiSelectMode(false);
       setSelectedAnchorRefs([]);
       setShowGradientHandles(false);
       setEditNodesOnCanvas(false);
@@ -2256,6 +2278,9 @@ export const DesignCanvasWorkspace: React.FC = () => {
       `${srcMeta.creovaName || 'Vector'} Path`,
       srcMeta.creovaArtboardId
     );
+    if (srcMeta.creovaId) {
+      dstMeta.creovaId = srcMeta.creovaId;
+    }
     dstMeta.creovaAppearance = srcMeta.creovaAppearance;
     dstMeta.creovaEffects = srcMeta.creovaEffects;
     (dstMeta as unknown as {creovaStrokeConfig?: unknown}).creovaStrokeConfig = (
@@ -3244,6 +3269,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
         affectedObjs.forEach((o) => c.remove(o));
 
         const createdPaths: Path[] = [];
+        const mergedPaths: Path[] = [];
         regionResults.forEach((res, idx) => {
           const resolvedFill =
             !subtract && shapeBuilderFillMode === 'custom'
@@ -3258,12 +3284,15 @@ export const DesignCanvasWorkspace: React.FC = () => {
           });
           ensureMetadata(
             p,
-            subtract ? `Shape Punch ${idx + 1}` : `Shape Merge ${idx + 1}`,
+            subtract ? `Shape Punch ${idx + 1}` : res.isMerged ? `Shape Merge ${idx + 1}` : `Shape Piece ${idx + 1}`,
             abId
           );
           applyIllustratorSelectionStyle(p);
           c.add(p);
           createdPaths.push(p);
+          if (res.isMerged) {
+            mergedPaths.push(p);
+          }
         });
 
         if (shapeBuilderScopeIds) {
@@ -3277,7 +3306,11 @@ export const DesignCanvasWorkspace: React.FC = () => {
           });
         }
 
-        if (createdPaths.length === 1) {
+        if (mergedPaths.length === 1) {
+          c.setActiveObject(mergedPaths[0]);
+        } else if (mergedPaths.length > 1) {
+          c.setActiveObject(new ActiveSelection(mergedPaths, {canvas: c}));
+        } else if (createdPaths.length === 1) {
           c.setActiveObject(createdPaths[0]);
         } else if (createdPaths.length > 1) {
           const sel = new ActiveSelection(createdPaths, {canvas: c});
@@ -3750,14 +3783,11 @@ export const DesignCanvasWorkspace: React.FC = () => {
 
   // Live On-Canvas Corner Handles (all shapes: Rect, Triangle, Pentagon, Hexagon, Star, Path)
   const liveCornerHandles = useMemo(() => {
-    const isNodeOverlayActive =
-      selectedObject?.type === 'path' && (editNodesOnCanvas || activeTool === 'node-select');
     if (
       !selectedObject ||
       (activeTool !== 'select' && activeTool !== 'node-select') ||
-      isNodeOverlayActive ||
       spacePressed ||
-      isObjectTransforming ||
+      (isObjectTransforming && !isCornerDragging) ||
       selectedIds.length > 1
     ) {
       return [];
@@ -3774,6 +3804,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
     activeTool,
     spacePressed,
     editNodesOnCanvas,
+    isCornerDragging,
     isObjectTransforming,
     camera.zoom,
     inspectorRevision,
@@ -3858,7 +3889,8 @@ export const DesignCanvasWorkspace: React.FC = () => {
     if (activeTool !== 'shape-builder' || shapeBuilderShapes.length < 2) {
       return {
         regions: [] as ReturnType<typeof extractShapeBuilderRegions>['regions'],
-        mergeRegionIds: () => [] as Array<{d: string; sourceIds: string[]; fill: string}>,
+        mergeRegionIds: () =>
+          [] as Array<{d: string; sourceIds: string[]; fill: string; isMerged?: boolean}>,
       };
     }
     return extractShapeBuilderRegions(shapeBuilderShapes.map((s) => s.obj));
@@ -5993,7 +6025,7 @@ export const DesignCanvasWorkspace: React.FC = () => {
             <svg
               viewBox={`0 0 ${Math.max(1, viewportSize.width)} ${Math.max(1, viewportSize.height)}`}
               data-testid="live-corner-handles-overlay"
-              className="absolute inset-0 h-full w-full pointer-events-none z-20"
+              className="absolute inset-0 h-full w-full pointer-events-none z-[25]"
             >
               <g transform={`translate(${camera.panX}, ${camera.panY}) scale(${camera.zoom})`}>
                 {liveCornerHandles.map((h) => {
@@ -6037,7 +6069,10 @@ export const DesignCanvasWorkspace: React.FC = () => {
                         />
                       )}
                       <g
-                        className="pointer-events-auto cursor-pointer"
+                        className="pointer-events-auto cursor-pointer touch-none"
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onTouchStart={(e) => e.stopPropagation()}
+                        onClick={(e) => e.stopPropagation()}
                         onMouseEnter={() => setHoveredCornerIndex(h.index)}
                         onMouseLeave={() => {
                           if (!cornerDragHud) setHoveredCornerIndex(null);
@@ -6045,6 +6080,11 @@ export const DesignCanvasWorkspace: React.FC = () => {
                         onPointerDown={(e) => {
                           e.stopPropagation();
                           e.preventDefault();
+                          try {
+                            e.currentTarget.setPointerCapture?.(e.pointerId);
+                          } catch {
+                            // Ignore synthetic event environments without pointer capture
+                          }
                           const active = fabricRef.current?.getActiveObject();
                           if (!active) return;
                           const info = getShapeCornerInfo(active);
@@ -6060,14 +6100,16 @@ export const DesignCanvasWorkspace: React.FC = () => {
                           const startR = startRadii[h.index] ?? info.config.uniformRadius;
                           let latestConfig: CornerConfig = {...info.config, radii: startRadii};
 
-                          const activeMultiSet =
-                            selectedCornerIndices.length > 0
-                              ? e.shiftKey && !selectedCornerIndices.includes(h.index)
-                                ? [...selectedCornerIndices, h.index]
-                                : selectedCornerIndices.includes(h.index)
-                                ? selectedCornerIndices
-                                : [h.index]
-                              : [];
+                          const isAdditive = e.shiftKey || cornerMultiSelectMode;
+                          const activeMultiSet = isAdditive
+                            ? selectedCornerIndices.includes(h.index)
+                              ? selectedCornerIndices
+                              : [...selectedCornerIndices, h.index].sort((a, b) => a - b)
+                            : selectedCornerIndices.length > 0
+                            ? selectedCornerIndices.includes(h.index)
+                              ? selectedCornerIndices
+                              : [h.index]
+                            : [];
 
                           setHoveredCornerIndex(h.index);
                           setCornerDragHud({
@@ -6085,26 +6127,30 @@ export const DesignCanvasWorkspace: React.FC = () => {
 
                           const onMove = (me: PointerEvent) => {
                             if (
+                              !hasDragged &&
                               Math.hypot(me.clientX - startClient.x, me.clientY - startClient.y) >= 3
                             ) {
                               hasDragged = true;
+                              isCornerDraggingRef.current = true;
+                              setIsCornerDragging(true);
                             }
                             if (!hasDragged) return;
 
                             const curWorld = toWorldCoords(me.clientX, me.clientY);
                             const dxW = curWorld.x - startWorld.x;
                             const dyW = curWorld.y - startWorld.y;
-                            const proj = dxW * h.worldBisector.x + dyW * h.worldBisector.y;
-                            const nextR = Math.max(
-                              0,
-                              Math.min(h.maxRadius * 1.5, Math.round(startR + proj))
-                            );
+                            const projLocal =
+                              (dxW * h.worldBisector.x + dyW * h.worldBisector.y) /
+                              Math.max(0.1, h.worldScale);
+                            const maxSafe = Math.max(h.maxRadius * 1.5, startR + 12);
+                            const nextR = Math.max(0, Math.min(maxSafe, Math.round(startR + projLocal)));
+                            const delta = nextR - startR;
 
                             if (activeMultiSet.length > 0) {
-                              latestConfig = applyRadiusToSelectedCorners(
+                              latestConfig = applyDeltaToSelectedCorners(
                                 {...info, config: {...info.config, radii: startRadii}},
                                 activeMultiSet,
-                                nextR
+                                delta
                               );
                             } else {
                               const useIndividual =
@@ -6144,6 +6190,9 @@ export const DesignCanvasWorkspace: React.FC = () => {
                           const onUp = (upEvt: PointerEvent) => {
                             window.removeEventListener('pointermove', onMove);
                             window.removeEventListener('pointerup', onUp);
+                            window.removeEventListener('pointercancel', onUp);
+                            isCornerDraggingRef.current = false;
+                            setIsCornerDragging(false);
                             setCornerDragHud(null);
                             setHoveredCornerIndex(null);
                             if (!hasDragged) {
@@ -6151,23 +6200,30 @@ export const DesignCanvasWorkspace: React.FC = () => {
                                 toggleCornerSelection(
                                   cur,
                                   h.index,
-                                  upEvt.shiftKey,
+                                  upEvt.shiftKey || cornerMultiSelectMode,
                                   info.cornerCount
                                 )
                               );
                             } else {
+                              if (activeMultiSet.length > 0) {
+                                setSelectedCornerIndices(activeMultiSet);
+                              }
                               handleApplyCornerConfig(latestConfig, true);
                             }
                           };
 
                           window.addEventListener('pointermove', onMove);
                           window.addEventListener('pointerup', onUp);
+                          window.addEventListener('pointercancel', onUp);
                         }}
                       >
                         <circle
                           cx={h.worldHandlePos.x}
                           cy={h.worldHandlePos.y}
-                          r={16 / camera.zoom}
+                          r={
+                            (editNodesOnCanvas || activeTool === 'node-select' ? 10 : 15) /
+                            camera.zoom
+                          }
                           fill="transparent"
                         />
                         <circle
@@ -6187,6 +6243,72 @@ export const DesignCanvasWorkspace: React.FC = () => {
               </g>
             </svg>
           )}
+
+          {liveCornerHandles.length > 0 &&
+            (selectedCornerIndices.length > 0 ||
+              cornerMultiSelectMode ||
+              activeTool === 'node-select') && (
+              <div
+                data-testid="canvas-corner-hud"
+                onMouseDown={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                className="absolute bottom-4 left-1/2 -translate-x-1/2 z-[28] flex flex-wrap items-center gap-1.5 rounded-xl bg-white/95 px-2.5 py-1.5 text-[11px] text-[#343746] shadow-[0_10px_28px_rgba(30,41,59,0.16)] border border-[#E2E6EF] backdrop-blur-md"
+              >
+                <span className="font-semibold text-[#EC4899] px-1">
+                  {selectedCornerIndices.length > 0
+                    ? `${selectedCornerIndices.length} Corner${selectedCornerIndices.length > 1 ? 's' : ''} Selected`
+                    : 'Click corners to target'}
+                </span>
+                <button
+                  type="button"
+                  data-testid="corner-multiselect-toggle"
+                  onClick={() => setCornerMultiSelectMode((v) => !v)}
+                  className={`rounded-lg px-2 py-0.5 text-[10px] font-semibold transition ${
+                    cornerMultiSelectMode
+                      ? 'bg-[#EC4899] text-white shadow-sm'
+                      : 'bg-[#EEF0F5] text-[#475569] hover:bg-[#FCE7F3] hover:text-[#BE185D]'
+                  }`}
+                >
+                  Multi-Select {cornerMultiSelectMode ? 'ON' : 'OFF'}
+                </button>
+                <button
+                  type="button"
+                  data-testid="corner-select-all-btn"
+                  onClick={() =>
+                    setSelectedCornerIndices(liveCornerHandles.map((lh) => lh.index))
+                  }
+                  className="rounded-lg bg-[#EEF0F5] px-2 py-0.5 text-[10px] font-semibold text-[#475569] hover:bg-[#E0E7FF] hover:text-[#4F46E5]"
+                >
+                  All
+                </button>
+                {liveCornerHandles.length === 4 && (
+                  <button
+                    type="button"
+                    data-testid="corner-select-diag-btn"
+                    onClick={() => setSelectedCornerIndices([0, 2])}
+                    className="rounded-lg bg-[#EEF0F5] px-2 py-0.5 text-[10px] font-semibold text-[#475569] hover:bg-[#E0E7FF] hover:text-[#4F46E5]"
+                  >
+                    Diag
+                  </button>
+                )}
+                {(selectedCornerIndices.length > 0 || cornerMultiSelectMode) && (
+                  <button
+                    type="button"
+                    data-testid="corner-select-clear-btn"
+                    onClick={() => {
+                      setSelectedCornerIndices([]);
+                      setCornerMultiSelectMode(false);
+                    }}
+                    className="rounded-lg bg-[#EEF0F5] px-2 py-0.5 text-[10px] font-semibold text-[#64748B] hover:bg-[#FEE2E2] hover:text-[#DC2626]"
+                  >
+                    Clear
+                  </button>
+                )}
+                <span className="hidden sm:inline text-[10px] text-[#8E95A9] pl-1">
+                  Drag any selected handle to curve
+                </span>
+              </div>
+            )}
 
           {cornerDragHud && (
             <div

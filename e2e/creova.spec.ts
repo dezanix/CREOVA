@@ -1370,5 +1370,232 @@ test.describe('CREOVA End-to-End Studio Suite', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('executes clean Booleans on corner-rounded shapes, multi-corner canvas drag, and direct Shape Builder result selection', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.goto('/');
+    await page.getByRole('button', {name: /Design Canvas/i}).first().click();
+    await expect(page.getByRole('heading', {name: 'Design Canvas'})).toBeVisible();
+
+    // 1. Multi-corner select & drag directly on canvas (without Inspector number entry)
+    await page.getByRole('button', {name: 'Shapes, Lines & Arrows'}).click();
+    await page.getByTitle('Add Rectangle').click();
+    const drawOverlay = page.locator('svg.cursor-crosshair').first();
+    const dBox = (await drawOverlay.boundingBox())!;
+
+    await page.mouse.move(dBox.x + 110, dBox.y + 110);
+    await page.mouse.down();
+    await page.mouse.move(dBox.x + 330, dBox.y + 270, {steps: 4});
+    await page.mouse.up();
+    await page.keyboard.press('v');
+
+    // Click corner 0, toggle on-canvas Multi-Select, click corner 2 -> drag handle 0 inward
+    const h0 = page.getByTestId('live-corner-handle-0');
+    const h2 = page.getByTestId('live-corner-handle-2');
+    const h0Box = (await h0.boundingBox())!;
+    await page.mouse.click(h0Box.x + h0Box.width / 2, h0Box.y + h0Box.height / 2);
+
+    const cornerHud = page.getByTestId('canvas-corner-hud');
+    await expect(cornerHud).toBeVisible();
+    await page.getByTestId('corner-multiselect-toggle').click();
+    const h2Box = (await h2.boundingBox())!;
+    await page.mouse.click(h2Box.x + h2Box.width / 2, h2Box.y + h2Box.height / 2);
+
+    await expect(h0).toHaveAttribute('data-corner-selected', 'true');
+    await expect(h2).toHaveAttribute('data-corner-selected', 'true');
+    await expect(page.getByTestId('live-corner-handle-1')).toHaveAttribute('data-corner-selected', 'false');
+
+    // Drag handle 0 inward along diagonal (+24, +24)
+    const h0DragBox = (await h0.boundingBox())!;
+    const h0cx = h0DragBox.x + h0DragBox.width / 2;
+    const h0cy = h0DragBox.y + h0DragBox.height / 2;
+    await page.mouse.move(h0cx, h0cy);
+    await page.mouse.down();
+    await page.mouse.move(h0cx + 22, h0cy + 22, {steps: 5});
+    await page.mouse.up();
+
+    const cornerPanel = page.getByTestId('corner-radius-panel');
+    const tlVal = Number(await cornerPanel.getByLabel('Top-Left corner radius').inputValue());
+    const trVal = Number(await cornerPanel.getByLabel('Top-Right corner radius').inputValue());
+    const brVal = Number(await cornerPanel.getByLabel('Bottom-Right corner radius').inputValue());
+    const blVal = Number(await cornerPanel.getByLabel('Bottom-Left corner radius').inputValue());
+    expect(tlVal).toBeGreaterThan(20);
+    expect(brVal).toBe(tlVal);
+    expect(trVal).toBe(16);
+    expect(blVal).toBe(16);
+
+    // 2. Booleans on corner-rounded shapes: draw a second rounded Rectangle overlapping and Union -> clean curved result
+    await page.getByRole('button', {name: 'Shapes, Lines & Arrows'}).click();
+    await page.getByTitle('Add Rectangle').click();
+    const d2Box = (await page.locator('svg.cursor-crosshair').first().boundingBox())!;
+    await page.mouse.move(d2Box.x + 210, d2Box.y + 150);
+    await page.mouse.down();
+    await page.mouse.move(d2Box.x + 410, d2Box.y + 300, {steps: 4});
+    await page.mouse.up();
+    await page.keyboard.press('v');
+
+    await page.keyboard.press('Control+a');
+    await page.getByTestId('boolean-ops-panel').getByRole('button', {name: 'union'}).click();
+    await page.getByRole('button', {name: 'Layers'}).click();
+    await expect(page.getByText('Layers (1)')).toBeVisible();
+
+    await page.getByRole('button', {name: 'Props', exact: true}).click();
+    await page.getByRole('button', {name: 'Direct Node Selection Tool'}).click();
+    const unionNodes = await page.locator('[data-testid^="node-anchor-"]').count();
+    expect(unionNodes).toBeGreaterThanOrEqual(4);
+    expect(unionNodes).toBeLessThanOrEqual(28);
+    await page.keyboard.press('v');
+
+    // Rounded-corner subtract against another rounded shape also yields clean curved path
+    await page.getByRole('button', {name: 'Shapes, Lines & Arrows'}).click();
+    await page.getByTitle('Add Rectangle').click();
+    const d3Box = (await page.locator('svg.cursor-crosshair').first().boundingBox())!;
+    await page.mouse.move(d3Box.x + 250, d3Box.y + 180);
+    await page.mouse.down();
+    await page.mouse.move(d3Box.x + 420, d3Box.y + 320, {steps: 4});
+    await page.mouse.up();
+    await page.keyboard.press('v');
+
+    await page.keyboard.press('Control+a');
+    await page.getByTestId('boolean-ops-panel').getByRole('button', {name: 'subtract'}).click();
+    await page.getByRole('button', {name: 'Layers'}).click();
+    await expect(page.getByText('Layers (1)')).toBeVisible();
+    await page.getByRole('button', {name: 'Props', exact: true}).click();
+
+    // 3. Shape Builder: nested/surrounded created shape is stacked on top & directly clickable without moving surrounding shapes
+    await page.keyboard.press('Control+a');
+    await page.keyboard.press('Delete');
+
+    await page.getByRole('button', {name: 'Shapes, Lines & Arrows'}).click();
+    await page.getByTitle('Add Rectangle').click();
+    const sbBox = (await page.locator('svg.cursor-crosshair').first().boundingBox())!;
+
+    // Outer frame rectangle
+    await page.mouse.move(sbBox.x + 120, sbBox.y + 100);
+    await page.mouse.down();
+    await page.mouse.move(sbBox.x + 360, sbBox.y + 300, {steps: 4});
+    await page.mouse.up();
+    const outerW = Number(await page.getByLabel('Object width', {exact: true}).inputValue());
+
+    // Inner rectangle completely enclosed inside outer rectangle
+    await page.mouse.move(sbBox.x + 180, sbBox.y + 150);
+    await page.mouse.down();
+    await page.mouse.move(sbBox.x + 300, sbBox.y + 250, {steps: 4});
+    await page.mouse.up();
+    const innerW = Number(await page.getByLabel('Object width', {exact: true}).inputValue());
+    expect(outerW).toBeGreaterThan(innerW * 1.5);
+
+    await page.keyboard.press('v');
+    await page.keyboard.press('Control+a');
+    await page.getByTitle(/Shape Builder Tool/i).click();
+
+    const sbOverlay = page.getByTestId('shape-builder-overlay');
+    await expect(sbOverlay).toBeVisible();
+
+    // Click inside the inner region via Shape Builder overlay
+    await page.mouse.move(sbBox.x + 240, sbBox.y + 200);
+    await page.mouse.down();
+    await page.mouse.up();
+
+    // Switch back to Select tool, deselect on empty canvas, and click center of inner created shape
+    await page.keyboard.press('v');
+    await page.mouse.click(sbBox.x + 40, sbBox.y + 40);
+
+    const vpBox = (await page.getByTestId('infinite-canvas-viewport').boundingBox())!;
+    await page.mouse.click(vpBox.x + 240, vpBox.y + 200);
+
+    // Selected object must be the newly created inner Shape Merge (matching innerW, NOT outerW)
+    const selectedW = Number(await page.getByLabel('Object width', {exact: true}).inputValue());
+    expect(Math.abs(selectedW - innerW)).toBeLessThanOrEqual(20);
+    expect(selectedW).toBeLessThan(outerW * 0.75);
+
+    // Verify Layers panel lists Shape Merge on top (above Shape Piece)
+    await page.getByRole('button', {name: 'Layers'}).click();
+    await expect(page.getByText('Layers (2)')).toBeVisible();
+    await expect(page.getByText(/Shape Merge/i)).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
+
+  test('keeps pre-existing corners selectable and editable after modifying a vector (Convert to Path, node drag, and direct node mode)', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.goto('/');
+    await page.getByRole('button', {name: /Design Canvas/i}).first().click();
+    await expect(page.getByRole('heading', {name: 'Design Canvas'})).toBeVisible();
+
+    // 1. Draw a Rectangle (default corner radius 16 -> 4 selectable corners)
+    await page.getByRole('button', {name: 'Shapes, Lines & Arrows'}).click();
+    await page.getByTitle('Add Rectangle').click();
+    const drawOverlay = page.locator('svg.cursor-crosshair').first();
+    const dBox = (await drawOverlay.boundingBox())!;
+
+    await page.mouse.move(dBox.x + 120, dBox.y + 110);
+    await page.mouse.down();
+    await page.mouse.move(dBox.x + 340, dBox.y + 270, {steps: 4});
+    await page.mouse.up();
+    await page.keyboard.press('v');
+
+    await expect(page.getByTestId('live-corner-handle-0')).toBeVisible();
+    await expect(page.getByTestId('live-corner-handle-3')).toBeVisible();
+
+    // 2. Modify the vector: Convert to Path (enters Direct Edit Nodes on Canvas) & drag anchor 0
+    await page.getByRole('button', {name: 'Convert to Path'}).click();
+    await expect(page.getByTestId('direct-node-overlay')).toBeVisible();
+
+    const a0Box = (await page.getByTestId('node-anchor-0-0').boundingBox())!;
+    await page.mouse.move(a0Box.x + a0Box.width / 2, a0Box.y + a0Box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(a0Box.x - 18, a0Box.y - 12, {steps: 4});
+    await page.mouse.up();
+
+    // 3. Even DURING node edit mode AND AFTER modifying anchor, pre-existing corners stay selectable!
+    const h0 = page.getByTestId('live-corner-handle-0');
+    const h2 = page.getByTestId('live-corner-handle-2');
+    await expect(h0).toBeVisible();
+    await expect(h2).toBeVisible();
+
+    const h2Box = (await h2.boundingBox())!;
+    await page.mouse.click(h2Box.x + h2Box.width / 2, h2Box.y + h2Box.height / 2);
+    await expect(h2).toHaveAttribute('data-corner-selected', 'true');
+
+    // Exit Direct Edit Nodes and confirm corners remain visible, multi-selectable, and draggable
+    await page.getByRole('button', {name: 'Done Editing Canvas Nodes'}).click();
+    await expect(page.getByTestId('direct-node-overlay')).toHaveCount(0);
+    await expect(h2).toHaveAttribute('data-corner-selected', 'true');
+
+    await page.getByTestId('corner-multiselect-toggle').click();
+    const h0AfterBox = (await h0.boundingBox())!;
+    await page.mouse.click(h0AfterBox.x + h0AfterBox.width / 2, h0AfterBox.y + h0AfterBox.height / 2);
+    await expect(h0).toHaveAttribute('data-corner-selected', 'true');
+    await expect(h2).toHaveAttribute('data-corner-selected', 'true');
+
+    // Drag corner 2 inward and verify radius changes in Inspector
+    const h2Drag = (await h2.boundingBox())!;
+    const h2cx = h2Drag.x + h2Drag.width / 2;
+    const h2cy = h2Drag.y + h2Drag.height / 2;
+    await page.mouse.move(h2cx, h2cy);
+    await page.mouse.down();
+    await page.mouse.move(h2cx - 18, h2cy - 18, {steps: 5});
+    await page.mouse.up();
+
+    const cornerPanel = page.getByTestId('corner-radius-panel');
+    await expect(cornerPanel).toBeVisible();
+    const selectedRadius = Number(
+      await cornerPanel.getByLabel('Selected corners radius', {exact: true}).inputValue()
+    );
+    expect(selectedRadius).toBeGreaterThan(10);
+
+    expect(errors).toEqual([]);
+  });
 });
+
+
 

@@ -51,6 +51,7 @@ export interface LiveCornerHandle {
   worldVertex: {x: number; y: number};
   worldHandlePos: {x: number; y: number};
   worldBisector: {x: number; y: number};
+  worldScale: number;
 }
 
 export interface ShapeCornerInfo {
@@ -232,17 +233,184 @@ function analyzeRingVertices(ring: Pt[], isRectLike: boolean): {
   return {vertices, isStarLike: alternatingSpikes};
 }
 
+interface PathSegCmd {
+  cmd: string;
+  x: number;
+  y: number;
+  cp1x?: number;
+  cp1y?: number;
+  cp2x?: number;
+  cp2y?: number;
+}
+
 interface ParsedSubpath {
   closed: boolean;
-  segments: Array<{
-    cmd: string;
-    x: number;
-    y: number;
-    cp1x?: number;
-    cp1y?: number;
-    cp2x?: number;
-    cp2y?: number;
-  }>;
+  closingIsStraight: boolean;
+  closingSegment?: PathSegCmd;
+  segments: PathSegCmd[];
+}
+
+interface CubicCurve {
+  kind: 'C';
+  A: Pt;
+  cp1: Pt;
+  cp2: Pt;
+  B: Pt;
+}
+
+interface LineEdge {
+  kind: 'L';
+  A: Pt;
+  B: Pt;
+}
+
+type NormalizedEdge = CubicCurve | LineEdge;
+
+function normalizeVec(dx: number, dy: number): Pt | null {
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-5) return null;
+  return {x: dx / len, y: dy / len};
+}
+
+function evalCubicPt(c: CubicCurve, t: number): Pt {
+  const u = 1 - t;
+  const u2 = u * u;
+  const t2 = t * t;
+  return {
+    x: u2 * u * c.A.x + 3 * u2 * t * c.cp1.x + 3 * u * t2 * c.cp2.x + t2 * t * c.B.x,
+    y: u2 * u * c.A.y + 3 * u2 * t * c.cp1.y + 3 * u * t2 * c.cp2.y + t2 * t * c.B.y,
+  };
+}
+
+function splitCubicAt(c: CubicCurve, t: number): {left: CubicCurve; right: CubicCurve} {
+  const lerp = (p: Pt, q: Pt): Pt => ({x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t});
+  const p01 = lerp(c.A, c.cp1);
+  const p12 = lerp(c.cp1, c.cp2);
+  const p23 = lerp(c.cp2, c.B);
+  const p012 = lerp(p01, p12);
+  const p123 = lerp(p12, p23);
+  const mid = lerp(p012, p123);
+  return {
+    left: {kind: 'C', A: c.A, cp1: p01, cp2: p012, B: mid},
+    right: {kind: 'C', A: mid, cp1: p123, cp2: p23, B: c.B},
+  };
+}
+
+function trimCubicSubcurve(c: CubicCurve, t1: number, t2: number): CubicCurve {
+  const lo = clamp(t1, 0, 0.99);
+  const hi = clamp(t2, lo + 0.005, 1);
+  if (lo <= 1e-4 && hi >= 1 - 1e-4) return c;
+  const right = lo > 1e-4 ? splitCubicAt(c, lo).right : c;
+  const u = (hi - lo) / Math.max(1e-5, 1 - lo);
+  return u < 1 - 1e-4 ? splitCubicAt(right, u).left : right;
+}
+
+function buildCubicLengthLUT(c: CubicCurve, steps = 24): number[] {
+  const cum = [0];
+  let prev = c.A;
+  let total = 0;
+  for (let k = 1; k <= steps; k += 1) {
+    const pt = evalCubicPt(c, k / steps);
+    total += dist(prev, pt);
+    cum.push(total);
+    prev = pt;
+  }
+  return cum;
+}
+
+function findTForArcDistFromStart(c: CubicCurve, targetDist: number): number {
+  const lut = buildCubicLengthLUT(c);
+  const total = lut[lut.length - 1];
+  if (total < 1e-4 || targetDist <= 0) return 0;
+  if (targetDist >= total) return 1;
+  const steps = lut.length - 1;
+  for (let k = 1; k <= steps; k += 1) {
+    if (lut[k] >= targetDist) {
+      const span = Math.max(1e-5, lut[k] - lut[k - 1]);
+      const frac = (targetDist - lut[k - 1]) / span;
+      return clamp(((k - 1) + frac) / steps, 0, 1);
+    }
+  }
+  return 1;
+}
+
+function findTForArcDistFromEnd(c: CubicCurve, targetDist: number): number {
+  const lut = buildCubicLengthLUT(c);
+  const total = lut[lut.length - 1];
+  if (total < 1e-4 || targetDist <= 0) return 1;
+  return findTForArcDistFromStart(c, Math.max(0, total - targetDist));
+}
+
+function normalizeEdgeSegment(A: Pt, B: Pt, seg?: PathSegCmd): NormalizedEdge {
+  if (!seg || seg.cmd === 'L' || seg.cmd === 'M') {
+    return {kind: 'L', A, B};
+  }
+  let cp1: Pt;
+  let cp2: Pt;
+  if (seg.cmd === 'Q') {
+    const qx = Number(seg.cp1x ?? (A.x + B.x) / 2);
+    const qy = Number(seg.cp1y ?? (A.y + B.y) / 2);
+    cp1 = {x: A.x + (2 / 3) * (qx - A.x), y: A.y + (2 / 3) * (qy - A.y)};
+    cp2 = {x: B.x + (2 / 3) * (qx - B.x), y: B.y + (2 / 3) * (qy - B.y)};
+  } else {
+    cp1 = {x: Number(seg.cp1x ?? A.x), y: Number(seg.cp1y ?? A.y)};
+    cp2 = {x: Number(seg.cp2x ?? B.x), y: Number(seg.cp2y ?? B.y)};
+  }
+
+  // Treat collinear/flat Bezier curves emitted by vector handle tools as straight edges
+  const abLen = dist(A, B);
+  if (abLen < 1e-3) return {kind: 'L', A, B};
+  const ux = (B.x - A.x) / abLen;
+  const uy = (B.y - A.y) / abLen;
+  const proj1 = (cp1.x - A.x) * ux + (cp1.y - A.y) * uy;
+  const perp1 = Math.abs((cp1.x - A.x) * uy - (cp1.y - A.y) * ux);
+  const proj2 = (cp2.x - A.x) * ux + (cp2.y - A.y) * uy;
+  const perp2 = Math.abs((cp2.x - A.x) * uy - (cp2.y - A.y) * ux);
+  if (
+    perp1 <= 0.4 &&
+    perp2 <= 0.4 &&
+    proj1 >= -0.5 &&
+    proj1 <= abLen + 0.5 &&
+    proj2 >= -0.5 &&
+    proj2 <= abLen + 0.5
+  ) {
+    return {kind: 'L', A, B};
+  }
+  return {kind: 'C', A, cp1, cp2, B};
+}
+
+function getEdgeLength(edge: NormalizedEdge): number {
+  if (edge.kind === 'L') return dist(edge.A, edge.B);
+  const lut = buildCubicLengthLUT(edge, 16);
+  return lut[lut.length - 1];
+}
+
+/** Unit vector leaving A forward along `edge`. */
+function getEdgeStartDir(edge: NormalizedEdge): Pt | null {
+  if (edge.kind === 'L') return normalizeVec(edge.B.x - edge.A.x, edge.B.y - edge.A.y);
+  return (
+    normalizeVec(edge.cp1.x - edge.A.x, edge.cp1.y - edge.A.y) ??
+    normalizeVec(edge.cp2.x - edge.A.x, edge.cp2.y - edge.A.y) ??
+    (() => {
+      const p = evalCubicPt(edge, 0.03);
+      return normalizeVec(p.x - edge.A.x, p.y - edge.A.y);
+    })() ??
+    normalizeVec(edge.B.x - edge.A.x, edge.B.y - edge.A.y)
+  );
+}
+
+/** Unit vector leaving B backward along `edge`. */
+function getEdgeEndDir(edge: NormalizedEdge): Pt | null {
+  if (edge.kind === 'L') return normalizeVec(edge.A.x - edge.B.x, edge.A.y - edge.B.y);
+  return (
+    normalizeVec(edge.cp2.x - edge.B.x, edge.cp2.y - edge.B.y) ??
+    normalizeVec(edge.cp1.x - edge.B.x, edge.cp1.y - edge.B.y) ??
+    (() => {
+      const p = evalCubicPt(edge, 0.97);
+      return normalizeVec(p.x - edge.B.x, p.y - edge.B.y);
+    })() ??
+    normalizeVec(edge.A.x - edge.B.x, edge.A.y - edge.B.y)
+  );
 }
 
 function parsePathSubpaths(rawSegments: Array<Array<string | number>>): ParsedSubpath[] {
@@ -254,6 +422,7 @@ function parsePathSubpaths(rawSegments: Array<Array<string | number>>): ParsedSu
     if (cmd === 'M') {
       cur = {
         closed: false,
+        closingIsStraight: false,
         segments: [{cmd: 'M', x: Number(seg[1]), y: Number(seg[2])}],
       };
       subpaths.push(cur);
@@ -284,74 +453,201 @@ function parsePathSubpaths(rawSegments: Array<Array<string | number>>): ParsedSu
     }
   }
 
-  // Deduplicate redundant closing L at M before Z
+  // Deduplicate redundant closing segment ending at M before Z while preserving closing curves
   for (const sp of subpaths) {
     if (sp.closed && sp.segments.length >= 2) {
       const first = sp.segments[0];
       const last = sp.segments[sp.segments.length - 1];
-      if (last.cmd === 'L' && dist(first, last) < 0.5) {
+      if (dist(first, last) < 0.5) {
         sp.segments.pop();
+        if (last.cmd === 'C' || last.cmd === 'Q') {
+          sp.closingSegment = last;
+          sp.closingIsStraight = false;
+        } else {
+          sp.closingIsStraight = true;
+        }
+      } else {
+        sp.closingIsStraight = true;
       }
     }
   }
   return subpaths;
 }
 
+interface FilletArcCandidate {
+  cornerVertex: Pt;
+  inDir: Pt;
+  outDir: Pt;
+  halfAngle: number;
+  s1: number;
+  s2: number;
+  detectedRadius: number;
+}
+
+function detectCornerFilletArc(
+  inEdge: NormalizedEdge,
+  arcEdge: NormalizedEdge,
+  outEdge: NormalizedEdge
+): FilletArcCandidate | null {
+  if (arcEdge.kind !== 'C') return null;
+  if (getEdgeLength(inEdge) < 0.8 || getEdgeLength(outEdge) < 0.8) return null;
+
+  const inEndBack = getEdgeEndDir(inEdge);
+  const arcStart = getEdgeStartDir(arcEdge);
+  const arcEndBack = getEdgeEndDir(arcEdge);
+  const outStart = getEdgeStartDir(outEdge);
+  if (!inEndBack || !arcStart || !arcEndBack || !outStart) return null;
+
+  const dirT1 = {x: -inEndBack.x, y: -inEndBack.y}; // forward arriving at T1
+  const dirArcEnd = {x: -arcEndBack.x, y: -arcEndBack.y}; // forward arriving at T2
+  const dirT2 = outStart; // forward leaving T2
+
+  // Both T1 and T2 must be tangent-continuous joins (allowing minor approximation drift)
+  if (dirT1.x * arcStart.x + dirT1.y * arcStart.y < 0.94) return null;
+  if (dirArcEnd.x * dirT2.x + dirArcEnd.y * dirT2.y < 0.94) return null;
+
+  const T1 = arcEdge.A;
+  const T2 = arcEdge.B;
+  const dx = T2.x - T1.x;
+  const dy = T2.y - T1.y;
+  const det = dirT1.x * dirT2.y - dirT1.y * dirT2.x;
+  if (Math.abs(det) < 1e-3) return null;
+
+  // T1 + s1*dirT1 = T2 - s2*dirT2 => s1*dirT1 + s2*dirT2 = T2 - T1
+  const s1 = (dx * dirT2.y - dy * dirT2.x) / det;
+  const s2 = (dirT1.x * dy - dirT1.y * dx) / det;
+  if (s1 <= 0.5 || s2 <= 0.5) return null;
+  if (Math.max(s1, s2) / Math.min(s1, s2) > 1.45) return null;
+
+  const P = {x: T1.x + s1 * dirT1.x, y: T1.y + s1 * dirT1.y};
+  const u = {x: -dirT1.x, y: -dirT1.y};
+  const v = {x: dirT2.x, y: dirT2.y};
+  const dotUV = clamp(u.x * v.x + u.y * v.y, -0.9999, 0.9999);
+  const theta = Math.acos(dotUV);
+  if (theta > Math.PI - 0.05 || theta < 0.05) return null;
+
+  // Verify Bezier handles stay coherent with the extrapolated corner triangle (T1, P, T2)
+  const d1cp1 = (arcEdge.cp1.x - T1.x) * dirT1.x + (arcEdge.cp1.y - T1.y) * dirT1.y;
+  const d2cp2 = (arcEdge.cp2.x - T2.x) * (-dirT2.x) + (arcEdge.cp2.y - T2.y) * (-dirT2.y);
+  if (d1cp1 <= 0 || d2cp2 <= 0) return null;
+  const midArc = evalCubicPt(arcEdge, 0.5);
+  const chordMid = {x: (T1.x + T2.x) / 2, y: (T1.y + T2.y) / 2};
+  if (dist(midArc, chordMid) > Math.max(s1, s2) * 1.45) return null;
+
+  const halfAngle = theta / 2;
+  const tanHalf = Math.tan(halfAngle);
+  if (tanHalf <= 1e-4) return null;
+
+  return {
+    cornerVertex: P,
+    inDir: u,
+    outDir: v,
+    halfAngle,
+    s1,
+    s2,
+    detectedRadius: Math.max(1, Math.round(((s1 + s2) / 2) * tanHalf)),
+  };
+}
+
 interface PathCornerMapping {
   subpathIndex: number;
-  segIndex: number;
-  prevAnchor: Pt;
-  currAnchor: Pt;
-  nextAnchor: Pt;
+  startVertIdx: number;
+  endVertIdx: number;
+  filletEdgeIdx: number | null;
+  inEdgeIdx: number;
+  outEdgeIdx: number;
+  oldTrimIn: number;
+  oldTrimOut: number;
+  origFilletSeg?: PathSegCmd;
+  detectedRadius: number;
   descriptor: CornerVertexDescriptor;
+}
+
+interface AnalyzedSubpath {
+  sp: ParsedSubpath;
+  edges: NormalizedEdge[];
+  rawSegs: Array<PathSegCmd | undefined>;
+  ringPts: Pt[];
 }
 
 function analyzePathCornerMappings(rawSegments: Array<Array<string | number>>): {
   subpaths: ParsedSubpath[];
+  analyzedSubpaths: AnalyzedSubpath[];
   corners: PathCornerMapping[];
 } {
   const subpaths = parsePathSubpaths(rawSegments);
+  const analyzedSubpaths: AnalyzedSubpath[] = [];
   const corners: PathCornerMapping[] = [];
   let globalIdx = 0;
 
   subpaths.forEach((sp, spIdx) => {
     const segs = sp.segments;
     const m = segs.length;
-    if (m < 3) return;
+    if (m < 3) {
+      analyzedSubpaths.push({
+        sp,
+        edges: [],
+        rawSegs: [],
+        ringPts: segs.map((s) => ({x: s.x, y: s.y})),
+      });
+      return;
+    }
 
     const ringPts = segs.map((s) => ({x: s.x, y: s.y}));
+    const edgeCount = sp.closed ? m : m - 1;
+    const edges: NormalizedEdge[] = [];
+    const rawSegs: Array<PathSegCmd | undefined> = [];
+
+    for (let e = 0; e < edgeCount; e += 1) {
+      const nextIdx = (e + 1) % m;
+      const segCmd = e < m - 1 ? segs[e + 1] : sp.closingSegment;
+      rawSegs.push(segCmd);
+      edges.push(normalizeEdgeSegment(ringPts[e], ringPts[nextIdx], segCmd));
+    }
+
+    analyzedSubpaths.push({sp, edges, rawSegs, ringPts});
+
     const cx = ringPts.reduce((acc, p) => acc + p.x, 0) / m;
     const cy = ringPts.reduce((acc, p) => acc + p.y, 0) / m;
-    const allLinePolygon = segs.every((s) => s.cmd === 'M' || s.cmd === 'L') && sp.closed;
+    const allLinePolygon = sp.closed && edges.every((ed) => ed.kind === 'L');
 
-    for (let i = 0; i < m; i += 1) {
-      if (!sp.closed && (i === 0 || i === m - 1)) continue;
-      const segCurr = segs[i];
-      const segNext = segs[(i + 1) % m];
-      const segPrev = segs[(i - 1 + m) % m];
+    // Guard: an ellipse/circle converted to Path has exactly 4 smooth cubic arcs and 0 corners
+    const isPureOval4Arcs =
+      sp.closed &&
+      m === 4 &&
+      edges.every((ed) => ed.kind === 'C') &&
+      [0, 1, 2, 3].every((vIdx) => {
+        const u = getEdgeEndDir(edges[(vIdx - 1 + 4) % 4]);
+        const v = getEdgeStartDir(edges[vIdx]);
+        if (!u || !v) return true;
+        const theta = Math.acos(clamp(u.x * v.x + u.y * v.y, -0.9999, 0.9999));
+        return theta >= Math.PI - 0.05;
+      });
+    if (isPureOval4Arcs) return;
 
-      const incomingIsStraight =
-        i === 0 ? sp.closed && segs[m - 1].cmd === 'L' : segCurr.cmd === 'L';
-      const outgoingIsStraight =
-        i === m - 1 ? sp.closed && segNext.cmd === 'M' : segNext.cmd === 'L';
+    // Step 1: Identify any existing smooth rounded corner fillet arcs (T1 -> C -> T2)
+    const filletAtEdge = new Map<number, FilletArcCandidate>();
+    const consumedVertexByFillet = new Set<number>();
 
-      if (!incomingIsStraight || !outgoingIsStraight) continue;
+    if (m >= 4) {
+      for (let e = 0; e < edgeCount; e += 1) {
+        if (!sp.closed && (e === 0 || e === edgeCount - 1)) continue;
+        const prevE = (e - 1 + edgeCount) % edgeCount;
+        const nextE = (e + 1) % edgeCount;
+        const startVert = e;
+        const endVert = (e + 1) % m;
+        if (consumedVertexByFillet.has(startVert) || consumedVertexByFillet.has(endVert)) continue;
 
-      const pPrev = {x: segPrev.x, y: segPrev.y};
-      const pCurr = {x: segCurr.x, y: segCurr.y};
-      const pNext = {x: segNext.x, y: segNext.y};
-      const lenPrev = dist(pPrev, pCurr);
-      const lenNext = dist(pNext, pCurr);
-      if (lenPrev < 1e-3 || lenNext < 1e-3) continue;
+        const cand = detectCornerFilletArc(edges[prevE], edges[e], edges[nextE]);
+        if (cand) {
+          filletAtEdge.set(e, cand);
+          consumedVertexByFillet.add(startVert);
+          consumedVertexByFillet.add(endVert);
+        }
+      }
+    }
 
-      const u = {x: (pPrev.x - pCurr.x) / lenPrev, y: (pPrev.y - pCurr.y) / lenPrev};
-      const v = {x: (pNext.x - pCurr.x) / lenNext, y: (pNext.y - pCurr.y) / lenNext};
-      const dot = clamp(u.x * v.x + u.y * v.y, -0.9999, 0.9999);
-      const theta = Math.acos(dot);
-      if (theta > Math.PI - 0.02) continue;
-      const halfAngle = theta / 2;
-      const tanHalf = Math.tan(halfAngle);
-
+    const computeBisector = (P: Pt, u: Pt, v: Pt): Pt => {
       let bx = u.x + v.x;
       let by = u.y + v.y;
       const blen = Math.hypot(bx, by);
@@ -362,34 +658,109 @@ function analyzePathCornerMappings(rawSegments: Array<Array<string | number>>): 
         bx /= blen;
         by /= blen;
       }
-
-      if (allLinePolygon) {
-        if (!pointInPolygon2D(pCurr.x + bx * 2, pCurr.y + by * 2, ringPts)) {
+      if (allLinePolygon || sp.closed) {
+        if (!pointInPolygon2D(P.x + bx * 2, P.y + by * 2, ringPts)) {
           bx = -bx;
           by = -by;
         }
-      } else if ((cx - pCurr.x) * bx + (cy - pCurr.y) * by < 0) {
+      } else if ((cx - P.x) * bx + (cy - P.y) * by < 0) {
         bx = -bx;
         by = -by;
       }
+      return {x: bx, y: by};
+    };
 
+    // Step 2: Emit corners in clean vertex order around the subpath
+    for (let i = 0; i < m; i += 1) {
+      const fillet = filletAtEdge.get(i);
+      if (fillet) {
+        const endVert = (i + 1) % m;
+        const inEIdx = (i - 1 + edgeCount) % edgeCount;
+        const outEIdx = (i + 1) % edgeCount;
+        const lenPrev = getEdgeLength(edges[inEIdx]) + fillet.s1;
+        const lenNext = getEdgeLength(edges[outEIdx]) + fillet.s2;
+        const bisector = computeBisector(fillet.cornerVertex, fillet.inDir, fillet.outDir);
+        const tanHalf = Math.tan(fillet.halfAngle);
+        const maxSegHalf = Math.min(lenPrev, lenNext) * 0.49;
+        const maxR =
+          tanHalf <= 1e-4
+            ? 0
+            : Math.max(fillet.detectedRadius, Math.round(maxSegHalf * tanHalf));
+
+        corners.push({
+          subpathIndex: spIdx,
+          startVertIdx: i,
+          endVertIdx: endVert,
+          filletEdgeIdx: i,
+          inEdgeIdx: inEIdx,
+          outEdgeIdx: outEIdx,
+          oldTrimIn: fillet.s1,
+          oldTrimOut: fillet.s2,
+          origFilletSeg: rawSegs[i],
+          detectedRadius: fillet.detectedRadius,
+          descriptor: {
+            index: globalIdx,
+            label: `Corner ${globalIdx + 1}`,
+            x: fillet.cornerVertex.x,
+            y: fillet.cornerVertex.y,
+            inDir: fillet.inDir,
+            outDir: fillet.outDir,
+            bisector,
+            halfAngle: fillet.halfAngle,
+            lenPrev,
+            lenNext,
+            maxCornerRadius: maxR,
+            isOuterSpike: true,
+          },
+        });
+        globalIdx += 1;
+        continue;
+      }
+
+      if (consumedVertexByFillet.has(i)) continue;
+      if (!sp.closed && (i === 0 || i === m - 1)) continue;
+
+      const inEIdx = (i - 1 + edgeCount) % edgeCount;
+      const outEIdx = i;
+      const inEdge = edges[inEIdx];
+      const outEdge = edges[outEIdx];
+      const lenPrev = getEdgeLength(inEdge);
+      const lenNext = getEdgeLength(outEdge);
+      if (lenPrev < 1.2 || lenNext < 1.2) continue;
+
+      const u = getEdgeEndDir(inEdge);
+      const v = getEdgeStartDir(outEdge);
+      if (!u || !v) continue;
+
+      const dot = clamp(u.x * v.x + u.y * v.y, -0.9999, 0.9999);
+      const theta = Math.acos(dot);
+      if (theta > Math.PI - 0.035) continue;
+
+      const halfAngle = theta / 2;
+      const tanHalf = Math.tan(halfAngle);
+      const P = ringPts[i];
+      const bisector = computeBisector(P, u, v);
       const maxSegHalf = Math.min(lenPrev, lenNext) * 0.49;
       const maxR = tanHalf <= 1e-4 ? 0 : Math.max(0, Math.round(maxSegHalf * tanHalf));
 
       corners.push({
         subpathIndex: spIdx,
-        segIndex: i,
-        prevAnchor: pPrev,
-        currAnchor: pCurr,
-        nextAnchor: pNext,
+        startVertIdx: i,
+        endVertIdx: i,
+        filletEdgeIdx: null,
+        inEdgeIdx: inEIdx,
+        outEdgeIdx: outEIdx,
+        oldTrimIn: 0,
+        oldTrimOut: 0,
+        detectedRadius: 0,
         descriptor: {
           index: globalIdx,
           label: `Corner ${globalIdx + 1}`,
-          x: pCurr.x,
-          y: pCurr.y,
+          x: P.x,
+          y: P.y,
           inDir: u,
           outDir: v,
-          bisector: {x: bx, y: by},
+          bisector,
           halfAngle,
           lenPrev,
           lenNext,
@@ -401,7 +772,7 @@ function analyzePathCornerMappings(rawSegments: Array<Array<string | number>>): 
     }
   });
 
-  return {subpaths, corners};
+  return {subpaths, analyzedSubpaths, corners};
 }
 
 /**
@@ -527,8 +898,8 @@ export function buildRoundedPolygonPathData(
 }
 
 /**
- * Rebuilds a mixed SVG Path (with lines + optional Bezier curves + multi-subpaths)
- * applying per-corner rounding/chamfering/scooping to all polygon corners while preserving curves.
+ * Rebuilds a mixed SVG Path (with lines + Bezier curves + existing fillet arcs + multi-subpaths)
+ * applying per-corner rounding/chamfering/scooping while preserving all curves & adjacent anchors.
  */
 function buildRoundedMixedPathData(
   rawSegments: Array<Array<string | number>>,
@@ -536,7 +907,7 @@ function buildRoundedMixedPathData(
   style: CornerStyle,
   smoothing: number
 ): string {
-  const {subpaths, corners} = analyzePathCornerMappings(rawSegments);
+  const {analyzedSubpaths, corners} = analyzePathCornerMappings(rawSegments);
   if (corners.length === 0) {
     return rawSegments.map((s) => s.join(' ')).join(' ');
   }
@@ -544,10 +915,7 @@ function buildRoundedMixedPathData(
   const effectiveSmooth = style === 'squircle' ? Math.max(0.62, smoothing) : clamp(smoothing, 0, 1);
   const shoulderMul = style === 'round' || style === 'squircle' ? 1 + effectiveSmooth * 0.28 : 1;
 
-  // Map (subpathIndex:segIndex) -> corner entry
-  const cornerByKey = new Map<string, PathCornerMapping>();
   const desiredD = corners.map((c, idx) => {
-    cornerByKey.set(`${c.subpathIndex}:${c.segIndex}`, c);
     const r = Math.max(0, radii[idx] ?? 0);
     if (r <= 0.05 || c.descriptor.maxCornerRadius <= 0) return 0;
     const tanHalf = Math.tan(c.descriptor.halfAngle);
@@ -555,65 +923,242 @@ function buildRoundedMixedPathData(
   });
 
   const clampedD = [...desiredD];
-  // Edge clamp across consecutive segments in same subpath
-  subpaths.forEach((sp, spIdx) => {
-    const m = sp.segments.length;
-    for (let i = 0; i < m; i += 1) {
-      const j = (i + 1) % m;
-      const c1 = cornerByKey.get(`${spIdx}:${i}`);
-      const c2 = cornerByKey.get(`${spIdx}:${j}`);
-      if (!c1 || !c2) continue;
-      const edgeLen = dist(c1.currAnchor, c2.currAnchor);
-      const sum = desiredD[c1.descriptor.index] + desiredD[c2.descriptor.index];
-      if (sum > edgeLen && sum > 1e-4) {
-        const factor = (edgeLen * 0.995) / sum;
-        clampedD[c1.descriptor.index] = Math.min(
-          clampedD[c1.descriptor.index],
-          desiredD[c1.descriptor.index] * factor
-        );
-        clampedD[c2.descriptor.index] = Math.min(
-          clampedD[c2.descriptor.index],
-          desiredD[c2.descriptor.index] * factor
-        );
+
+  analyzedSubpaths.forEach((asp, spIdx) => {
+    const spCorners = corners.filter((c) => c.subpathIndex === spIdx);
+    if (spCorners.length === 0 || asp.edges.length === 0) return;
+
+    const byOutEdge = new Map<number, PathCornerMapping>();
+    const byInEdge = new Map<number, PathCornerMapping>();
+    spCorners.forEach((c) => {
+      byOutEdge.set(c.outEdgeIdx, c);
+      byInEdge.set(c.inEdgeIdx, c);
+    });
+
+    asp.edges.forEach((edge, eIdx) => {
+      const cA = byOutEdge.get(eIdx);
+      const cB = byInEdge.get(eIdx);
+      if (!cA && !cB) return;
+
+      const edgeLen = getEdgeLength(edge);
+      if (edge.kind === 'L') {
+        const totalAvail = edgeLen + (cA?.oldTrimOut ?? 0) + (cB?.oldTrimIn ?? 0);
+        const dA = cA ? desiredD[cA.descriptor.index] : 0;
+        const dB = cB ? desiredD[cB.descriptor.index] : 0;
+        const sum = dA + dB;
+        if (sum > totalAvail && sum > 1e-4) {
+          const factor = (totalAvail * 0.995) / sum;
+          if (cA) clampedD[cA.descriptor.index] = Math.min(clampedD[cA.descriptor.index], dA * factor);
+          if (cB) clampedD[cB.descriptor.index] = Math.min(clampedD[cB.descriptor.index], dB * factor);
+        }
+      } else {
+        const dA = cA ? desiredD[cA.descriptor.index] : 0;
+        const dB = cB ? desiredD[cB.descriptor.index] : 0;
+        const extraA = Math.max(0, dA - (cA?.oldTrimOut ?? 0));
+        const extraB = Math.max(0, dB - (cB?.oldTrimIn ?? 0));
+        const extraSum = extraA + extraB;
+        const maxCurveTrim = edgeLen * 0.96;
+        if (extraSum > maxCurveTrim && extraSum > 1e-4) {
+          const factor = maxCurveTrim / extraSum;
+          if (cA && extraA > 0) {
+            clampedD[cA.descriptor.index] = Math.min(
+              clampedD[cA.descriptor.index],
+              (cA.oldTrimOut ?? 0) + extraA * factor
+            );
+          }
+          if (cB && extraB > 0) {
+            clampedD[cB.descriptor.index] = Math.min(
+              clampedD[cB.descriptor.index],
+              (cB.oldTrimIn ?? 0) + extraB * factor
+            );
+          }
+        }
       }
-    }
+    });
   });
 
   const allCmds: string[] = [];
 
-  subpaths.forEach((sp, spIdx) => {
-    const segs = sp.segments;
-    for (let i = 0; i < segs.length; i += 1) {
-      const seg = segs[i];
-      const mapping = cornerByKey.get(`${spIdx}:${i}`);
-      const d = mapping ? clampedD[mapping.descriptor.index] : 0;
+  analyzedSubpaths.forEach((asp, spIdx) => {
+    const {sp, edges, ringPts} = asp;
+    const m = ringPts.length;
+    if (m === 0) return;
 
-      if (mapping && d > 0.1) {
-        const desc = mapping.descriptor;
-        const P = {x: desc.x, y: desc.y};
-        const T1 = {x: P.x + desc.inDir.x * d, y: P.y + desc.inDir.y * d};
-        const T2 = {x: P.x + desc.outDir.x * d, y: P.y + desc.outDir.y * d};
-        const joinCmds = emitCornerJoinCommand(P, T1, T2, desc.halfAngle, style, smoothing);
-        if (i === 0) {
-          allCmds.push(`M ${T1.x.toFixed(2)} ${T1.y.toFixed(2)}`);
-          allCmds.push(joinCmds[1]);
+    const spCorners = corners.filter((c) => c.subpathIndex === spIdx);
+    const cornerByStartVert = new Map<number, PathCornerMapping>();
+    const filletEndVerts = new Set<number>();
+    const byOutEdge = new Map<number, PathCornerMapping>();
+    const byInEdge = new Map<number, PathCornerMapping>();
+
+    spCorners.forEach((c) => {
+      cornerByStartVert.set(c.startVertIdx, c);
+      if (c.filletEdgeIdx !== null) {
+        filletEndVerts.add(c.endVertIdx);
+      }
+      byOutEdge.set(c.outEdgeIdx, c);
+      byInEdge.set(c.inEdgeIdx, c);
+    });
+
+    interface CycleNode {
+      kind: 'corner' | 'vertex';
+      corner?: PathCornerMapping;
+      vertIdx: number;
+      entryPt: Pt;
+      exitPt: Pt;
+      outEdgeIdx: number;
+      d: number;
+      joinCmds: string[];
+    }
+
+    const cycleNodes: CycleNode[] = [];
+    for (let i = 0; i < m; i += 1) {
+      const mapping = cornerByStartVert.get(i);
+      if (mapping) {
+        const d = clampedD[mapping.descriptor.index];
+        const rWanted = Math.max(0, radii[mapping.descriptor.index] ?? 0);
+        const keepOrig =
+          mapping.filletEdgeIdx !== null &&
+          mapping.origFilletSeg !== undefined &&
+          style === 'round' &&
+          smoothing <= 0.01 &&
+          Math.abs(rWanted - mapping.detectedRadius) <= 0.5 &&
+          Math.abs(d - (mapping.oldTrimIn + mapping.oldTrimOut) / 2) <= 1.2;
+
+        if (keepOrig && mapping.origFilletSeg) {
+          const T1 = ringPts[mapping.startVertIdx];
+          const T2 = ringPts[mapping.endVertIdx];
+          const seg = mapping.origFilletSeg;
+          cycleNodes.push({
+            kind: 'corner',
+            corner: mapping,
+            vertIdx: mapping.startVertIdx,
+            entryPt: T1,
+            exitPt: T2,
+            outEdgeIdx: mapping.outEdgeIdx,
+            d,
+            joinCmds: [
+              `L ${T1.x.toFixed(2)} ${T1.y.toFixed(2)}`,
+              `C ${Number(seg.cp1x).toFixed(2)} ${Number(seg.cp1y).toFixed(2)} ${Number(seg.cp2x).toFixed(2)} ${Number(seg.cp2y).toFixed(2)} ${T2.x.toFixed(2)} ${T2.y.toFixed(2)}`,
+            ],
+          });
+        } else if (d <= 0.1) {
+          const P = {x: mapping.descriptor.x, y: mapping.descriptor.y};
+          cycleNodes.push({
+            kind: 'corner',
+            corner: mapping,
+            vertIdx: mapping.startVertIdx,
+            entryPt: P,
+            exitPt: P,
+            outEdgeIdx: mapping.outEdgeIdx,
+            d: 0,
+            joinCmds: [`L ${P.x.toFixed(2)} ${P.y.toFixed(2)}`],
+          });
         } else {
-          allCmds.push(...joinCmds);
+          const P = {x: mapping.descriptor.x, y: mapping.descriptor.y};
+          const inEdge = edges[mapping.inEdgeIdx];
+          const outEdge = edges[mapping.outEdgeIdx];
+          let T1: Pt;
+          if (!inEdge || inEdge.kind === 'L' || d <= mapping.oldTrimIn) {
+            T1 = {
+              x: P.x + mapping.descriptor.inDir.x * d,
+              y: P.y + mapping.descriptor.inDir.y * d,
+            };
+          } else {
+            const tEnd = findTForArcDistFromEnd(inEdge, d - mapping.oldTrimIn);
+            T1 = evalCubicPt(inEdge, tEnd);
+          }
+
+          let T2: Pt;
+          if (!outEdge || outEdge.kind === 'L' || d <= mapping.oldTrimOut) {
+            T2 = {
+              x: P.x + mapping.descriptor.outDir.x * d,
+              y: P.y + mapping.descriptor.outDir.y * d,
+            };
+          } else {
+            const tStart = findTForArcDistFromStart(outEdge, d - mapping.oldTrimOut);
+            T2 = evalCubicPt(outEdge, tStart);
+          }
+
+          const joinCmds = emitCornerJoinCommand(
+            P,
+            T1,
+            T2,
+            mapping.descriptor.halfAngle,
+            style,
+            smoothing
+          );
+          cycleNodes.push({
+            kind: 'corner',
+            corner: mapping,
+            vertIdx: mapping.startVertIdx,
+            entryPt: T1,
+            exitPt: T2,
+            outEdgeIdx: mapping.outEdgeIdx,
+            d,
+            joinCmds,
+          });
+        }
+        continue;
+      }
+
+      if (filletEndVerts.has(i)) continue;
+      const pt = ringPts[i];
+      cycleNodes.push({
+        kind: 'vertex',
+        vertIdx: i,
+        entryPt: pt,
+        exitPt: pt,
+        outEdgeIdx: i,
+        d: 0,
+        joinCmds: [`L ${pt.x.toFixed(2)} ${pt.y.toFixed(2)}`],
+      });
+    }
+
+    if (cycleNodes.length === 0) return;
+
+    const emitOutEdge = (node: CycleNode, nextNode: CycleNode | null) => {
+      if (node.outEdgeIdx < 0 || node.outEdgeIdx >= edges.length) return;
+      const edge = edges[node.outEdgeIdx];
+      if (!edge || edge.kind === 'L') return;
+
+      const cA = byOutEdge.get(node.outEdgeIdx);
+      const cB = byInEdge.get(node.outEdgeIdx);
+      const extraStart = cA ? Math.max(0, clampedD[cA.descriptor.index] - cA.oldTrimOut) : 0;
+      const extraEnd = cB ? Math.max(0, clampedD[cB.descriptor.index] - cB.oldTrimIn) : 0;
+
+      if (dist(node.exitPt, edge.A) > 0.25 && extraStart <= 1e-4) {
+        allCmds.push(`L ${edge.A.x.toFixed(2)} ${edge.A.y.toFixed(2)}`);
+      }
+
+      const t1 = extraStart > 0.05 ? findTForArcDistFromStart(edge, extraStart) : 0;
+      const t2 = extraEnd > 0.05 ? findTForArcDistFromEnd(edge, extraEnd) : 1;
+      const sub = trimCubicSubcurve(edge, t1, t2);
+      allCmds.push(
+        `C ${sub.cp1.x.toFixed(2)} ${sub.cp1.y.toFixed(2)} ${sub.cp2.x.toFixed(2)} ${sub.cp2.y.toFixed(2)} ${sub.B.x.toFixed(2)} ${sub.B.y.toFixed(2)}`
+      );
+
+      if (nextNode && dist(sub.B, nextNode.entryPt) > 0.25 && extraEnd <= 1e-4) {
+        allCmds.push(`L ${nextNode.entryPt.x.toFixed(2)} ${nextNode.entryPt.y.toFixed(2)}`);
+      }
+    };
+
+    cycleNodes.forEach((node, idx) => {
+      if (idx === 0) {
+        allCmds.push(`M ${node.entryPt.x.toFixed(2)} ${node.entryPt.y.toFixed(2)}`);
+        for (let k = 1; k < node.joinCmds.length; k += 1) {
+          allCmds.push(node.joinCmds[k]);
         }
       } else {
-        if (seg.cmd === 'M' || seg.cmd === 'L') {
-          allCmds.push(`${seg.cmd} ${seg.x.toFixed(2)} ${seg.y.toFixed(2)}`);
-        } else if (seg.cmd === 'Q') {
-          allCmds.push(
-            `Q ${Number(seg.cp1x).toFixed(2)} ${Number(seg.cp1y).toFixed(2)} ${seg.x.toFixed(2)} ${seg.y.toFixed(2)}`
-          );
-        } else if (seg.cmd === 'C') {
-          allCmds.push(
-            `C ${Number(seg.cp1x).toFixed(2)} ${Number(seg.cp1y).toFixed(2)} ${Number(seg.cp2x).toFixed(2)} ${Number(seg.cp2y).toFixed(2)} ${seg.x.toFixed(2)} ${seg.y.toFixed(2)}`
-          );
-        }
+        allCmds.push(...node.joinCmds);
       }
-    }
+
+      const hasNext = sp.closed || idx < cycleNodes.length - 1;
+      if (hasNext) {
+        const nextNode = idx < cycleNodes.length - 1 ? cycleNodes[idx + 1] : cycleNodes[0];
+        emitOutEdge(node, nextNode);
+      }
+    });
+
     if (sp.closed) {
       allCmds.push('Z');
     }
@@ -718,6 +1263,7 @@ export function getShapeCornerInfo(obj: FabricObject | null): ShapeCornerInfo {
   if (!base) return empty;
 
   let vertices: CornerVertexDescriptor[] = [];
+  let detectedRadii: number[] | null = null;
   let isRectLike = false;
   let isStarLike = false;
 
@@ -738,7 +1284,8 @@ export function getShapeCornerInfo(obj: FabricObject | null): ShapeCornerInfo {
   } else if (base.kind === 'path') {
     const res = analyzePathCornerMappings(base.segments);
     vertices = res.corners.map((c) => c.descriptor);
-    // Detect star-like if all-line ring has alternating center distances
+    detectedRadii = res.corners.map((c) => c.detectedRadius);
+    // Detect star-like if closed path has alternating center distances
     if (vertices.length >= 6 && vertices.length % 2 === 0) {
       const cx = vertices.reduce((a, v) => a + v.x, 0) / vertices.length;
       const cy = vertices.reduce((a, v) => a + v.y, 0) / vertices.length;
@@ -759,7 +1306,7 @@ export function getShapeCornerInfo(obj: FabricObject | null): ShapeCornerInfo {
     }
   }
 
-  if (vertices.length < 3) return empty;
+  if (base.kind === 'path' ? vertices.length === 0 : vertices.length < 3) return empty;
 
   const aug = obj as CornerAugmentedObject;
   const maxRadius = Math.max(
@@ -772,6 +1319,16 @@ export function getShapeCornerInfo(obj: FabricObject | null): ShapeCornerInfo {
     config = {
       ...aug.creovaCornerConfig,
       radii: [...aug.creovaCornerConfig.radii],
+    };
+  } else if (detectedRadii && detectedRadii.length === vertices.length) {
+    const firstR = detectedRadii[0] ?? 0;
+    const allUniform = detectedRadii.every((r) => r === firstR);
+    config = {
+      mode: allUniform ? 'uniform' : 'individual',
+      uniformRadius: firstR,
+      radii: detectedRadii,
+      style: 'round',
+      smoothing: 0,
     };
   } else {
     const initR =
@@ -825,13 +1382,19 @@ export function computeLiveCornerHandles(
     const tanHalf = Math.max(0.15, Math.tan(v.halfAngle));
     const tangentOffset = r / tanHalf;
     const edgeCap = Math.min(v.lenPrev, v.lenNext) * 0.45;
-    const minInsetLocal = Math.min(edgeCap, 16 / (zoom * avgScale));
+    const minInsetLocal = Math.min(edgeCap, 18 / (zoom * avgScale));
     const handleDistLocal = Math.min(
       Math.min(v.lenPrev, v.lenNext) * 0.58,
       Math.max(minInsetLocal, tangentOffset * 0.72 + 12 / (zoom * avgScale))
     );
 
     const worldVertex = util.transformPoint(new Point(v.x - offset.x, v.y - offset.y), mat);
+    const worldUnitBisector = util.transformPoint(
+      new Point(v.x + v.bisector.x - offset.x, v.y + v.bisector.y - offset.y),
+      mat
+    );
+    const worldScale =
+      Math.hypot(worldUnitBisector.x - worldVertex.x, worldUnitBisector.y - worldVertex.y) || 1;
     const handleLocalX = v.x + v.bisector.x * handleDistLocal;
     const handleLocalY = v.y + v.bisector.y * handleDistLocal;
     const worldHandlePos = util.transformPoint(
@@ -853,6 +1416,7 @@ export function computeLiveCornerHandles(
       worldVertex: {x: worldVertex.x, y: worldVertex.y},
       worldHandlePos: {x: worldHandlePos.x, y: worldHandlePos.y},
       worldBisector: {x: dx / bLen, y: dy / bLen},
+      worldScale,
     };
   });
 }
@@ -1212,6 +1776,44 @@ export function applyRadiusToSelectedCorners(
     ...info.config,
     mode: 'individual',
     uniformRadius: nextRadii[0] ?? cleanR,
+    radii: nextRadii,
+    style: styleOverride ?? info.config.style,
+  };
+}
+
+/**
+ * Applies a relative radius delta (used by on-canvas multi-corner handle drags) to ONLY
+ * the specified `selectedIndices` (preserving per-corner offsets and leaving unselected corners untouched).
+ */
+export function applyDeltaToSelectedCorners(
+  info: ShapeCornerInfo,
+  selectedIndices: number[],
+  delta: number,
+  styleOverride?: CornerStyle
+): CornerConfig {
+  const selectedSet = new Set(selectedIndices.filter((i) => i >= 0 && i < info.cornerCount));
+  const baseRadii = info.vertices.map((_, idx) =>
+    info.config.mode === 'uniform'
+      ? info.config.uniformRadius
+      : info.config.radii[idx] ?? info.config.uniformRadius
+  );
+  if (selectedSet.size === 0) {
+    const nextUniform = Math.max(0, Math.round((baseRadii[0] ?? info.config.uniformRadius) + delta));
+    return {
+      ...info.config,
+      mode: 'uniform',
+      uniformRadius: nextUniform,
+      radii: info.vertices.map(() => nextUniform),
+      style: styleOverride ?? info.config.style,
+    };
+  }
+  const nextRadii = baseRadii.map((r, idx) =>
+    selectedSet.has(idx) ? Math.max(0, Math.round(r + delta)) : r
+  );
+  return {
+    ...info.config,
+    mode: 'individual',
+    uniformRadius: nextRadii[0] ?? 0,
     radii: nextRadii,
     style: styleOverride ?? info.config.style,
   };

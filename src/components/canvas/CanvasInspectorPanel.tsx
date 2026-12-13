@@ -1787,7 +1787,7 @@ export const CanvasInspectorPanel: React.FC<CanvasInspectorPanelProps> = ({
           </div>
 
           {/* Direct Multi-Corner Selector Bar (Select 1, multiple, or opposite corners directly) */}
-          {!cornerInfo.isGroupOrMulti && cornerInfo.vertices.length >= 3 && onSelectCornerIndices && (
+          {!cornerInfo.isGroupOrMulti && cornerInfo.vertices.length >= 1 && onSelectCornerIndices && (
             <div className="neu-inset-sm rounded-2xl p-2 space-y-1.5" data-testid="direct-corner-selector">
               <div className="flex items-center justify-between gap-1">
                 <span className="text-[10px] font-semibold text-[var(--text-secondary)]">

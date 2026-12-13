@@ -142,15 +142,24 @@ function sampleSvgArc(
   return pts;
 }
 
+interface TaggedRingSegment {
+  a: Pt;
+  b: Pt;
+  isCurve: boolean;
+}
+
 /**
- * Flattens any SVG path string (supporting M/L/H/V/C/Q/A/Z and multi-subpaths) into closed Pt[] rings.
+ * Flattens any SVG path string (supporting M/L/H/V/C/Q/A/Z and multi-subpaths) into tagged
+ * closed segment loops, preserving whether each flattened chord originated from a straight
+ * line or a curved command (`C`, `Q`, `A`) and adapting sampling density to arc size.
  */
-export function flattenSvgPathToContours(d: string, curveSteps = 14): Pt[][] {
+function flattenSvgPathToTaggedSegments(d: string, baseCurveSteps = 16): TaggedRingSegment[][] {
   const tokens = d.match(/[a-zA-Z]|[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?/g);
   if (!tokens) return [];
 
-  const contours: Pt[][] = [];
-  let cur: Pt[] = [];
+  const loops: TaggedRingSegment[][] = [];
+  let curSegs: TaggedRingSegment[] = [];
+  let curPt: Pt | null = null;
   let cx = 0;
   let cy = 0;
   let startX = 0;
@@ -158,23 +167,39 @@ export function flattenSvgPathToContours(d: string, curveSteps = 14): Pt[][] {
   let i = 0;
   let cmd = '';
 
-  const pushPt = (p: Pt) => {
-    if (cur.length === 0 || ptDist(cur[cur.length - 1], p) > 0.08) {
-      cur.push(p);
+  const pushSeg = (p: Pt, isCurve: boolean) => {
+    if (!curPt) {
+      curPt = {x: p.x, y: p.y};
+      return;
+    }
+    if (ptDist(curPt, p) > 0.025) {
+      curSegs.push({a: curPt, b: {x: p.x, y: p.y}, isCurve});
+      curPt = {x: p.x, y: p.y};
     }
   };
 
   const finishSubpath = () => {
-    if (cur.length >= 2 && ptDist(cur[0], cur[cur.length - 1]) < 0.25) {
-      cur.pop();
+    if (curSegs.length > 0 && curPt) {
+      const firstPt = curSegs[0].a;
+      const gap = ptDist(curPt, firstPt);
+      if (gap < 0.05 && curSegs.length >= 2) {
+        const last = curSegs[curSegs.length - 1];
+        curSegs[curSegs.length - 1] = {a: last.a, b: firstPt, isCurve: last.isCurve};
+      } else if (gap >= 0.05) {
+        curSegs.push({a: curPt, b: firstPt, isCurve: false});
+      }
+      if (curSegs.length >= 3) {
+        loops.push(curSegs);
+      }
     }
-    if (cur.length >= 3) {
-      contours.push(cur);
-    }
-    cur = [];
+    curSegs = [];
+    curPt = null;
   };
 
   const nextNum = () => Number(tokens[i++]);
+
+  const adaptiveSteps = (polyLen: number) =>
+    Math.max(baseCurveSteps, Math.min(40, Math.ceil(polyLen / 3.5)));
 
   while (i < tokens.length) {
     const tok = tokens[i];
@@ -192,42 +217,50 @@ export function flattenSvgPathToContours(d: string, curveSteps = 14): Pt[][] {
     const upper = cmd.toUpperCase();
 
     if (upper === 'M') {
-      if (cur.length >= 3) finishSubpath();
-      else cur = [];
+      if (curSegs.length >= 3) finishSubpath();
+      else {
+        curSegs = [];
+        curPt = null;
+      }
       const x = nextNum() + (isRel ? cx : 0);
       const y = nextNum() + (isRel ? cy : 0);
       cx = x;
       cy = y;
       startX = x;
       startY = y;
-      cur.push({x, y});
+      curPt = {x, y};
       cmd = isRel ? 'l' : 'L';
     } else if (upper === 'L') {
       const x = nextNum() + (isRel ? cx : 0);
       const y = nextNum() + (isRel ? cy : 0);
       cx = x;
       cy = y;
-      pushPt({x, y});
+      pushSeg({x, y}, false);
     } else if (upper === 'H') {
       const x = nextNum() + (isRel ? cx : 0);
       cx = x;
-      pushPt({x, y: cy});
+      pushSeg({x, y: cy}, false);
     } else if (upper === 'V') {
       const y = nextNum() + (isRel ? cy : 0);
       cy = y;
-      pushPt({x: cx, y});
+      pushSeg({x: cx, y}, false);
     } else if (upper === 'Q') {
       const qx = nextNum() + (isRel ? cx : 0);
       const qy = nextNum() + (isRel ? cy : 0);
       const x = nextNum() + (isRel ? cx : 0);
       const y = nextNum() + (isRel ? cy : 0);
-      for (let s = 1; s <= curveSteps; s += 1) {
-        const t = s / curveSteps;
+      const polyLen = Math.hypot(qx - cx, qy - cy) + Math.hypot(x - qx, y - qy);
+      const steps = adaptiveSteps(polyLen);
+      for (let s = 1; s <= steps; s += 1) {
+        const t = s / steps;
         const u = 1 - t;
-        pushPt({
-          x: u * u * cx + 2 * u * t * qx + t * t * x,
-          y: u * u * cy + 2 * u * t * qy + t * t * y,
-        });
+        pushSeg(
+          {
+            x: u * u * cx + 2 * u * t * qx + t * t * x,
+            y: u * u * cy + 2 * u * t * qy + t * t * y,
+          },
+          true
+        );
       }
       cx = x;
       cy = y;
@@ -238,13 +271,21 @@ export function flattenSvgPathToContours(d: string, curveSteps = 14): Pt[][] {
       const c2y = nextNum() + (isRel ? cy : 0);
       const x = nextNum() + (isRel ? cx : 0);
       const y = nextNum() + (isRel ? cy : 0);
-      for (let s = 1; s <= curveSteps; s += 1) {
-        const t = s / curveSteps;
+      const polyLen =
+        Math.hypot(c1x - cx, c1y - cy) +
+        Math.hypot(c2x - c1x, c2y - c1y) +
+        Math.hypot(x - c2x, y - c2y);
+      const steps = adaptiveSteps(polyLen);
+      for (let s = 1; s <= steps; s += 1) {
+        const t = s / steps;
         const u = 1 - t;
-        pushPt({
-          x: u * u * u * cx + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * x,
-          y: u * u * u * cy + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * y,
-        });
+        pushSeg(
+          {
+            x: u * u * u * cx + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * x,
+            y: u * u * u * cy + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * y,
+          },
+          true
+        );
       }
       cx = x;
       cy = y;
@@ -256,8 +297,9 @@ export function flattenSvgPathToContours(d: string, curveSteps = 14): Pt[][] {
       const sweep = nextNum();
       const x = nextNum() + (isRel ? cx : 0);
       const y = nextNum() + (isRel ? cy : 0);
-      const arcPts = sampleSvgArc(cx, cy, rx, ry, rot, large, sweep, x, y, curveSteps);
-      arcPts.forEach(pushPt);
+      const arcSteps = adaptiveSteps(Math.max(Math.abs(rx), Math.abs(ry)) * Math.PI);
+      const arcPts = sampleSvgArc(cx, cy, rx, ry, rot, large, sweep, x, y, arcSteps);
+      arcPts.forEach((pt) => pushSeg(pt, true));
       cx = x;
       cy = y;
     } else {
@@ -265,51 +307,72 @@ export function flattenSvgPathToContours(d: string, curveSteps = 14): Pt[][] {
     }
   }
 
-  if (cur.length >= 3) finishSubpath();
-  return contours;
+  if (curSegs.length >= 3) finishSubpath();
+  return loops;
 }
 
 /**
- * Extracts world-space closed contour rings from any FabricObject cleanly.
+ * Flattens any SVG path string (supporting M/L/H/V/C/Q/A/Z and multi-subpaths) into closed Pt[] rings.
  */
-export function extractObjectContours(obj: FabricObject, curveSteps = 14): Pt[][] {
+export function flattenSvgPathToContours(d: string, curveSteps = 14): Pt[][] {
+  return flattenSvgPathToTaggedSegments(d, curveSteps).map((segs) => segs.map((s) => s.a));
+}
+
+function extractTaggedObjectContours(
+  obj: FabricObject,
+  curveSteps = 16
+): TaggedRingSegment[][] {
   const d = objectToSvgPathData(obj);
   if (d) {
-    const parsed = flattenSvgPathToContours(d, curveSteps);
+    const parsed = flattenSvgPathToTaggedSegments(d, curveSteps);
     if (parsed.length > 0) return parsed;
   }
 
-  // Fallback for explicit Rect or Polygon without canvas attached
   if (obj.type === 'rect') {
     const left = obj.left ?? 0;
     const top = obj.top ?? 0;
     const w = (obj.width ?? 100) * (obj.scaleX ?? 1);
     const h = (obj.height ?? 100) * (obj.scaleY ?? 1);
-    const r = Math.min(w / 2, h / 2, ((obj as Rect).rx ?? 0) * (obj.scaleX ?? 1));
-    if (r <= 0.1) {
-      return [[{x: left, y: top}, {x: left + w, y: top}, {x: left + w, y: top + h}, {x: left, y: top + h}]];
-    }
+    const pts = [
+      {x: left, y: top},
+      {x: left + w, y: top},
+      {x: left + w, y: top + h},
+      {x: left, y: top + h},
+    ];
+    return [
+      pts.map((p, idx) => ({a: p, b: pts[(idx + 1) % pts.length], isCurve: false})),
+    ];
   }
+
   if (obj.type === 'polygon') {
     const poly = obj as Polygon;
     const pts = poly.points ?? [];
     if (pts.length >= 3) {
       const mat = obj.calcTransformMatrix();
       const off = poly.pathOffset ?? {x: 0, y: 0};
+      const worldPts = pts.map((p) => {
+        const tp = util.transformPoint(new Point(p.x - off.x, p.y - off.y), mat);
+        return {x: tp.x, y: tp.y};
+      });
       return [
-        pts.map((p) => {
-          const tp = util.transformPoint(new Point(p.x - off.x, p.y - off.y), mat);
-          return {x: tp.x, y: tp.y};
-        }),
+        worldPts.map((p, idx) => ({a: p, b: worldPts[(idx + 1) % worldPts.length], isCurve: false})),
       ];
     }
   }
   return [];
 }
 
+/**
+ * Extracts world-space closed contour rings from any FabricObject cleanly.
+ */
+export function extractObjectContours(obj: FabricObject, curveSteps = 14): Pt[][] {
+  return extractTaggedObjectContours(obj, curveSteps).map((segs) => segs.map((s) => s.a));
+}
+
 interface RawSeg {
   a: Pt;
   b: Pt;
+  isCurve: boolean;
 }
 
 interface PlanarFace {
@@ -328,6 +391,7 @@ interface HalfEdge {
   v: number;
   twin: number;
   angle: number;
+  isCurve: boolean;
   faceId: number; // -1 for unbounded outer face or unassigned
 }
 
@@ -341,9 +405,11 @@ function findStrictlyInteriorPoint(outer: Pt[], holes: Pt[][]): Pt {
   const sortedY = [...ys].sort((a, b) => a - b);
 
   const allLoops = [outer, ...holes];
+  const isStrictInside = (cand: Pt) =>
+    pointInRing(cand, outer) && !holes.some((h) => pointInRing(cand, h));
 
   for (let i = 0; i < sortedY.length - 1; i += 1) {
-    if (sortedY[i + 1] - sortedY[i] < 0.05) continue;
+    if (sortedY[i + 1] - sortedY[i] < 0.02) continue;
     const y = (sortedY[i] + sortedY[i + 1]) * 0.5;
     const xs: number[] = [];
     for (const loop of allLoops) {
@@ -359,16 +425,53 @@ function findStrictlyInteriorPoint(outer: Pt[], holes: Pt[][]): Pt {
     xs.sort((a, b) => a - b);
     for (let k = 0; k + 1 < xs.length; k += 2) {
       const span = xs[k + 1] - xs[k];
-      if (span > 0.05) {
+      if (span > 0.02) {
         const cand = {x: (xs[k] + xs[k + 1]) * 0.5, y};
-        if (pointInRing(cand, outer) && !holes.some((h) => pointInRing(cand, h))) {
+        if (isStrictInside(cand)) {
           return cand;
         }
       }
     }
   }
 
-  // Fallback centroid
+  // Vertical scanline fallback for thin horizontal slivers
+  const xsSet = new Set<number>();
+  outer.forEach((p) => xsSet.add(p.x));
+  holes.forEach((h) => h.forEach((p) => xsSet.add(p.x)));
+  const sortedX = [...xsSet].sort((a, b) => a - b);
+  for (let i = 0; i < sortedX.length - 1; i += 1) {
+    if (sortedX[i + 1] - sortedX[i] < 0.02) continue;
+    const x = (sortedX[i] + sortedX[i + 1]) * 0.5;
+    const ysCross: number[] = [];
+    for (const loop of allLoops) {
+      for (let k = 0; k < loop.length; k += 1) {
+        const p1 = loop[k];
+        const p2 = loop[(k + 1) % loop.length];
+        if ((p1.x <= x && p2.x > x) || (p2.x <= x && p1.x > x)) {
+          const y = p1.y + ((x - p1.x) * (p2.y - p1.y)) / (p2.x - p1.x);
+          ysCross.push(y);
+        }
+      }
+    }
+    ysCross.sort((a, b) => a - b);
+    for (let k = 0; k + 1 < ysCross.length; k += 2) {
+      if (ysCross[k + 1] - ysCross[k] > 0.02) {
+        const cand = {x, y: (ysCross[k] + ysCross[k + 1]) * 0.5};
+        if (isStrictInside(cand)) return cand;
+      }
+    }
+  }
+
+  // Ear-triangle centroid fallback
+  for (let i = 0; i < outer.length; i += 1) {
+    const p0 = outer[(i - 1 + outer.length) % outer.length];
+    const p1 = outer[i];
+    const p2 = outer[(i + 1) % outer.length];
+    const cand = {x: (p0.x + p1.x + p2.x) / 3, y: (p0.y + p1.y + p2.y) / 3};
+    if (isStrictInside(cand)) return cand;
+  }
+
+  // Final centroid fallback
   const cx = outer.reduce((s, p) => s + p.x, 0) / outer.length;
   const cy = outer.reduce((s, p) => s + p.y, 0) / outer.length;
   return {x: cx, y: cy};
@@ -376,32 +479,55 @@ function findStrictlyInteriorPoint(outer: Pt[], holes: Pt[][]): Pt {
 
 /**
  * Core Planar Subdivision Arrangement Builder:
- * Splits all input contours at every proper crossing and collinear overlap, constructs a clean
- * DCEL planar graph, and extracts every minimal non-overlapping enclosed face + its shape mask.
+ * Splits all input contours at every proper crossing, grazing vertex touch, and collinear overlap,
+ * constructs a clean DCEL planar graph preserving curve vs straight edge provenance,
+ * and extracts every minimal non-overlapping enclosed face + its shape mask.
  */
-function buildPlanarFaces(shapeContours: Pt[][][]): {
+function buildPlanarFaces(shapeTaggedContours: TaggedRingSegment[][][]): {
   vertices: Pt[];
   halfEdges: HalfEdge[];
   faces: PlanarFace[];
+  shapePolys: Pt[][][];
 } {
   const segs: RawSeg[] = [];
-  for (const contours of shapeContours) {
-    for (const ring of contours) {
-      for (let i = 0; i < ring.length; i += 1) {
-        const a = ring[i];
-        const b = ring[(i + 1) % ring.length];
-        if (ptDist(a, b) > SNAP_EPS) {
-          segs.push({a, b});
+  const shapePolys: Pt[][][] = shapeTaggedContours.map((contours) =>
+    contours.map((ringSegs) => ringSegs.map((s) => s.a))
+  );
+
+  for (const contours of shapeTaggedContours) {
+    for (const ringSegs of contours) {
+      for (const s of ringSegs) {
+        if (ptDist(s.a, s.b) > SNAP_EPS) {
+          segs.push({a: s.a, b: s.b, isCurve: s.isCurve});
         }
       }
     }
   }
 
   if (segs.length === 0) {
-    return {vertices: [], halfEdges: [], faces: []};
+    return {vertices: [], halfEdges: [], faces: [], shapePolys};
   }
 
   const splitParams: number[][] = segs.map(() => [0, 1]);
+
+  const projectOntoSeg = (
+    p: Pt,
+    ax: number,
+    ay: number,
+    dx: number,
+    dy: number,
+    lenSq: number
+  ): number | null => {
+    const tProj = ((p.x - ax) * dx + (p.y - ay) * dy) / lenSq;
+    if (tProj < -0.02 || tProj > 1.02) return null;
+    const clamped = Math.max(0, Math.min(1, tProj));
+    const px = ax + clamped * dx;
+    const py = ay + clamped * dy;
+    if (Math.hypot(p.x - px, p.y - py) <= SNAP_EPS) {
+      return clamped;
+    }
+    return null;
+  };
 
   // Split at all segment-segment intersections & vertex-on-segment touches
   for (let i = 0; i < segs.length; i += 1) {
@@ -413,6 +539,7 @@ function buildPlanarFaces(shapeContours: Pt[][][]): {
     const dx1 = s1.b.x - s1.a.x;
     const dy1 = s1.b.y - s1.a.y;
     const len1Sq = dx1 * dx1 + dy1 * dy1 || 1e-9;
+    const len1 = Math.sqrt(len1Sq);
 
     for (let j = i + 1; j < segs.length; j += 1) {
       const s2 = segs[j];
@@ -427,41 +554,32 @@ function buildPlanarFaces(shapeContours: Pt[][][]): {
 
       const dx2 = s2.b.x - s2.a.x;
       const dy2 = s2.b.y - s2.a.y;
+      const len2Sq = dx2 * dx2 + dy2 * dy2 || 1e-9;
+      const len2 = Math.sqrt(len2Sq);
       const denom = dx1 * dy2 - dy1 * dx2;
+      const sinTheta = Math.abs(denom) / (len1 * len2);
 
-      if (Math.abs(denom) > 1e-6) {
+      if (sinTheta > 1e-4) {
         const t = ((s2.a.x - s1.a.x) * dy2 - (s2.a.y - s1.a.y) * dx2) / denom;
         const u = ((s2.a.x - s1.a.x) * dy1 - (s2.a.y - s1.a.y) * dx1) / denom;
-        const tolT = SNAP_EPS / Math.sqrt(len1Sq);
-        const len2 = Math.hypot(dx2, dy2) || 1;
+        const tolT = SNAP_EPS / len1;
         const tolU = SNAP_EPS / len2;
         if (t >= -tolT && t <= 1 + tolT && u >= -tolU && u <= 1 + tolU) {
           splitParams[i].push(Math.max(0, Math.min(1, t)));
           splitParams[j].push(Math.max(0, Math.min(1, u)));
         }
-      } else {
-        // Parallel/collinear endpoint projections
-        const project = (p: Pt, ax: number, ay: number, dx: number, dy: number, lenSq: number) => {
-          const tProj = ((p.x - ax) * dx + (p.y - ay) * dy) / lenSq;
-          if (tProj < -0.01 || tProj > 1.01) return null;
-          const px = ax + tProj * dx;
-          const py = ay + tProj * dy;
-          if (Math.hypot(p.x - px, p.y - py) <= SNAP_EPS) {
-            return Math.max(0, Math.min(1, tProj));
-          }
-          return null;
-        };
-        const tA = project(s2.a, s1.a.x, s1.a.y, dx1, dy1, len1Sq);
-        const tB = project(s2.b, s1.a.x, s1.a.y, dx1, dy1, len1Sq);
-        if (tA !== null) splitParams[i].push(tA);
-        if (tB !== null) splitParams[i].push(tB);
-
-        const len2Sq = dx2 * dx2 + dy2 * dy2 || 1e-9;
-        const uA = project(s1.a, s2.a.x, s2.a.y, dx2, dy2, len2Sq);
-        const uB = project(s1.b, s2.a.x, s2.a.y, dx2, dy2, len2Sq);
-        if (uA !== null) splitParams[j].push(uA);
-        if (uB !== null) splitParams[j].push(uB);
       }
+
+      // Always check endpoint-to-segment proximity (handles grazing tangents, rounded corners, and collinear overlaps)
+      const tA = projectOntoSeg(s2.a, s1.a.x, s1.a.y, dx1, dy1, len1Sq);
+      const tB = projectOntoSeg(s2.b, s1.a.x, s1.a.y, dx1, dy1, len1Sq);
+      if (tA !== null) splitParams[i].push(tA);
+      if (tB !== null) splitParams[i].push(tB);
+
+      const uA = projectOntoSeg(s1.a, s2.a.x, s2.a.y, dx2, dy2, len2Sq);
+      const uB = projectOntoSeg(s1.b, s2.a.x, s2.a.y, dx2, dy2, len2Sq);
+      if (uA !== null) splitParams[j].push(uA);
+      if (uB !== null) splitParams[j].push(uB);
     }
   }
 
@@ -490,8 +608,8 @@ function buildPlanarFaces(shapeContours: Pt[][][]): {
     return id;
   };
 
-  // Emit unique undirected sub-edges
-  const undirectedMap = new Map<string, {u: number; v: number}>();
+  // Emit unique undirected sub-edges preserving curve provenance
+  const undirectedMap = new Map<string, {u: number; v: number; isCurve: boolean}>();
   for (let i = 0; i < segs.length; i += 1) {
     const s = segs[i];
     const params = [...splitParams[i]].sort((a, b) => a - b);
@@ -507,8 +625,11 @@ function buildPlanarFaces(shapeContours: Pt[][][]): {
         const lo = Math.min(prevVid, curVid);
         const hi = Math.max(prevVid, curVid);
         const eKey = `${lo}:${hi}`;
-        if (!undirectedMap.has(eKey)) {
-          undirectedMap.set(eKey, {u: lo, v: hi});
+        const existing = undirectedMap.get(eKey);
+        if (!existing) {
+          undirectedMap.set(eKey, {u: lo, v: hi, isCurve: s.isCurve});
+        } else if (!s.isCurve) {
+          existing.isCurve = false;
         }
         prevVid = curVid;
       }
@@ -516,7 +637,7 @@ function buildPlanarFaces(shapeContours: Pt[][][]): {
   }
 
   // Prune degree-1 dangling spurs cleanly so face walk only traverses closed regions
-  const activeEdges = new Map<string, {u: number; v: number}>(undirectedMap);
+  const activeEdges = new Map<string, {u: number; v: number; isCurve: boolean}>(undirectedMap);
   let changed = true;
   while (changed) {
     changed = false;
@@ -547,6 +668,7 @@ function buildPlanarFaces(shapeContours: Pt[][][]): {
       v: e.v,
       twin: h2,
       angle: Math.atan2(pV.y - pU.y, pV.x - pU.x),
+      isCurve: e.isCurve,
       faceId: -1,
     });
     halfEdges.push({
@@ -555,6 +677,7 @@ function buildPlanarFaces(shapeContours: Pt[][][]): {
       v: e.u,
       twin: h1,
       angle: Math.atan2(pU.y - pV.y, pU.x - pV.x),
+      isCurve: e.isCurve,
       faceId: -1,
     });
     if (!outgoing.has(e.u)) outgoing.set(e.u, []);
@@ -593,9 +716,9 @@ function buildPlanarFaces(shapeContours: Pt[][][]): {
     if (cycleEdges.length >= 3 && cur === startId) {
       const ring = cycleEdges.map((hid) => vertices[halfEdges[hid].u]);
       const area = signedArea(ring);
-      if (area > 0.5) {
+      if (area > 0.05) {
         posCycles.push({ring, edges: cycleEdges, area});
-      } else if (area < -0.5) {
+      } else if (area < -0.05) {
         negCycles.push({ring, edges: cycleEdges, area});
       }
     }
@@ -624,7 +747,7 @@ function buildPlanarFaces(shapeContours: Pt[][][]): {
     const holeAbs = Math.abs(neg.area);
     const probe = neg.ring[0];
     for (const face of faces) {
-      if (face.area > holeAbs + 0.5 && pointInRing(probe, face.outer)) {
+      if (face.area > holeAbs + 0.05 && pointInRing(probe, face.outer)) {
         face.holes.push(neg.ring);
         neg.edges.forEach((hid) => {
           halfEdges[hid].faceId = face.id;
@@ -637,48 +760,67 @@ function buildPlanarFaces(shapeContours: Pt[][][]): {
 
   for (const face of faces) {
     face.interiorPoint = findStrictlyInteriorPoint(face.outer, face.holes);
-    face.coveredShapes = shapeContours.map((contours) =>
+    face.coveredShapes = shapePolys.map((contours) =>
       pointInContours(face.interiorPoint, contours)
     );
   }
 
-  return {vertices, halfEdges, faces};
+  return {vertices, halfEdges, faces, shapePolys};
+}
+
+interface BoundaryLoop {
+  ring: Pt[];
+  edgeCurves: boolean[];
 }
 
 /**
- * Removes clustered micro-vertices (< 0.55px) and iteratively collapses collinear
- * intermediate vertices along straight edges so straight sides never accumulate extra corners.
+ * Removes micro-vertices (< 0.08px) and collapses truly collinear split vertices ONLY when
+ * both adjacent edges share the same provenance (straight-to-straight or curve-to-curve),
+ * never destroying straight-to-curve corner joints or small rounded corners.
  */
-function simplifyCollinearRing(ring: Pt[], tol = 0.28): Pt[] {
-  if (ring.length <= 3) return ring;
+function simplifyCollinearLoop(ring: Pt[], edgeCurves: boolean[]): BoundaryLoop {
+  if (ring.length <= 3) return {ring, edgeCurves};
 
-  // 1. Collapse ultra-short degenerate segments around intersection crossings
-  let work: Pt[] = [];
+  let pts: Pt[] = [];
+  let curves: boolean[] = [];
   for (let i = 0; i < ring.length; i += 1) {
     const p = ring[i];
-    if (work.length === 0 || ptDist(work[work.length - 1], p) >= 0.55) {
-      work.push(p);
+    const isC = edgeCurves[i] ?? false;
+    if (pts.length === 0 || ptDist(pts[pts.length - 1], p) >= 0.08) {
+      pts.push(p);
+      curves.push(isC);
+    } else if (curves.length > 0 && !isC) {
+      curves[curves.length - 1] = false;
     }
   }
-  if (work.length >= 2 && ptDist(work[0], work[work.length - 1]) < 0.55) {
-    work.pop();
+  if (pts.length >= 2 && ptDist(pts[0], pts[pts.length - 1]) < 0.08) {
+    pts.pop();
+    curves.pop();
   }
-  if (work.length <= 3) return ring;
+  if (pts.length <= 3) return {ring, edgeCurves};
 
-  // 2. Iterative collinear elimination until stable
   for (let pass = 0; pass < 8; pass += 1) {
-    if (work.length <= 3) break;
-    const out: Pt[] = [];
-    const n = work.length;
+    if (pts.length <= 3) break;
+    const outPts: Pt[] = [];
+    const outCurves: boolean[] = [];
+    const n = pts.length;
     let removedAny = false;
+
     for (let i = 0; i < n; i += 1) {
-      const prev = out.length > 0 ? out[out.length - 1] : work[(i - 1 + n) % n];
-      const curr = work[i];
-      const next = work[(i + 1) % n];
+      const prevIdx = (i - 1 + n) % n;
+      const prev = outPts.length > 0 ? outPts[outPts.length - 1] : pts[prevIdx];
+      const inCurve = outCurves.length > 0 ? outCurves[outCurves.length - 1] : curves[prevIdx];
+      const curr = pts[i];
+      const outCurve = curves[i];
+      const next = pts[(i + 1) % n];
+
       const dx = next.x - prev.x;
       const dy = next.y - prev.y;
       const len = Math.hypot(dx, dy);
-      if (len > 1e-4 && out.length + (n - i) > 3) {
+      const sameType = inCurve === outCurve;
+      const tol = inCurve ? 0.015 : 0.045;
+
+      if (sameType && len > 1e-4 && outPts.length + (n - i) > 3) {
         const perp = Math.abs(dx * (curr.y - prev.y) - dy * (curr.x - prev.x)) / len;
         const proj = ((curr.x - prev.x) * dx + (curr.y - prev.y) * dy) / (len * len);
         if (perp <= tol && proj >= -0.02 && proj <= 1.02) {
@@ -686,13 +828,19 @@ function simplifyCollinearRing(ring: Pt[], tol = 0.28): Pt[] {
           continue;
         }
       }
-      out.push(curr);
+      outPts.push(curr);
+      outCurves.push(outCurve);
     }
-    work = out;
+
+    pts = outPts;
+    curves = outCurves;
     if (!removedAny) break;
   }
-  return work.length >= 3 ? work : ring;
+
+  return pts.length >= 3 ? {ring: pts, edgeCurves: curves} : {ring, edgeCurves};
 }
+
+
 
 interface CubicSeg {
   c1: Pt;
@@ -951,38 +1099,36 @@ function fitPolyChainToCubics(
 }
 
 /**
- * Converts a simplified polygon ring into clean SVG path commands:
- * - Preserves sharp corners and straight edges as minimal `M / L / Z` anchors.
- * - Reconstructs dense smooth curved runs (circles, ellipses, rounded corners, arcs)
- *   into minimal cubic Bézier `C` curves instead of dozens of jagged polygon corners.
+ * Converts a simplified boundary loop into clean SVG path commands:
+ * - Preserves straight edges and straight-to-curve tangent joints as minimal `M / L / Z` anchors.
+ * - Reconstructs curved spans (circles, ellipses, rounded corners, squircles, arcs)
+ *   into smooth adaptive cubic Bézier `C` curves instead of polygon facets or collapsed chords.
  */
-function ringToCleanSvgPath(ring: Pt[]): string {
+function ringToCleanSvgPath(loop: BoundaryLoop): string {
+  const {ring, edgeCurves} = loop;
   const n = ring.length;
   if (n < 3) return '';
 
-  // Identify true geometric corners vs smoothly sampled curve vertices
   const isCorner = new Array<boolean>(n).fill(false);
-  const edgeLens = ring.map((p, i) => ptDist(p, ring[(i + 1) % n]));
   for (let i = 0; i < n; i += 1) {
     const prev = ring[(i - 1 + n) % n];
     const curr = ring[i];
     const next = ring[(i + 1) % n];
-    const lenPrevPrev = edgeLens[(i - 2 + n) % n];
-    const len1 = edgeLens[(i - 1 + n) % n];
-    const len2 = edgeLens[i];
-    const lenNextNext = edgeLens[(i + 1) % n];
+    const inCurve = edgeCurves[(i - 1 + n) % n] ?? false;
+    const outCurve = edgeCurves[i] ?? false;
+
+    // Every straight-to-straight corner AND every straight<->curve tangent joint is an anchor
+    if (inCurve !== outCurve || (!inCurve && !outCurve)) {
+      isCorner[i] = true;
+      continue;
+    }
+
+    // Two curved segments meeting: mark corner only at sharp geometric cusps (e.g. lens intersections)
     const u = normalizeVec(curr.x - prev.x, curr.y - prev.y);
     const v = normalizeVec(next.x - curr.x, next.y - curr.y);
     const dot = Math.max(-1, Math.min(1, u.x * v.x + u.y * v.y));
     const turnAngle = Math.acos(dot);
-
-    // Detect straight-to-curve tangent joints (long straight segment flanked by short curved steps)
-    // without misclassifying smooth points adjacent to tiny intersection stubs on large circles
-    const straightToCurve =
-      (len1 > 30 && len2 < len1 * 0.42 && lenPrevPrev < len1 * 0.58) ||
-      (len2 > 30 && len1 < len2 * 0.42 && lenNextNext < len2 * 0.58);
-    const twoLongGentle = len1 > 44 && len2 > 44 && turnAngle >= 0.24;
-    if (turnAngle >= 0.35 || straightToCurve || twoLongGentle) {
+    if (turnAngle >= 0.32) {
       isCorner[i] = true;
     }
   }
@@ -995,13 +1141,14 @@ function ringToCleanSvgPath(ring: Pt[]): string {
   // Pure smooth closed loop (e.g. standalone circle/ellipse): anchor at 4 quadrant extremes
   if (cornerIndices.length === 0) {
     const step = Math.max(1, Math.floor(n / 4));
-    cornerIndices = [0, step, step * 2, step * 3].filter((v, idx, arr) => v < n && arr.indexOf(v) === idx);
+    cornerIndices = [0, step, step * 2, step * 3].filter(
+      (v, idx, arr) => v < n && arr.indexOf(v) === idx
+    );
     if (cornerIndices.length < 3) {
       cornerIndices = [0, Math.floor(n / 2)];
     }
   }
 
-  // If every vertex is a sharp corner (Rect/Polygon/Star boolean), emit pure M/L/Z directly
   if (cornerIndices.length === n) {
     return (
       ring
@@ -1018,24 +1165,30 @@ function ringToCleanSvgPath(ring: Pt[]): string {
     const idxA = cornerIndices[k];
     const idxB = cornerIndices[(k + 1) % cornerIndices.length];
     const spanPts: Pt[] = [];
+    const spanEdgeCurves: boolean[] = [];
     let cur = idxA;
     let guard = 0;
     while (guard <= n + 1) {
       spanPts.push(ring[cur]);
       if (cur === idxB && spanPts.length > 1) break;
+      spanEdgeCurves.push(edgeCurves[cur] ?? false);
       cur = (cur + 1) % n;
       guard += 1;
     }
 
-    if (spanPts.length <= 2) {
-      const end = spanPts[spanPts.length - 1];
-      parts.push(`L ${end.x.toFixed(2)} ${end.y.toFixed(2)}`);
+    const allStraight = spanEdgeCurves.every((c) => !c);
+    if (spanPts.length <= 2 || allStraight) {
+      for (let s = 1; s < spanPts.length; s += 1) {
+        parts.push(`L ${spanPts[s].x.toFixed(2)} ${spanPts[s].y.toFixed(2)}`);
+      }
       continue;
     }
 
-    // Smooth curve span between idxA and idxB -> fit minimal cubic Bézier(s)
+    // Curved span between idxA and idxB -> fit smooth minimal cubic Bézier(s)
+    const spanChord = ptDist(spanPts[0], spanPts[spanPts.length - 1]);
+    const maxErr = Math.min(0.42, Math.max(0.09, spanChord * 0.028));
     const {tHat1, tHat2} = estimateSpanTangents(spanPts);
-    const cubics = fitPolyChainToCubics(spanPts, tHat1, tHat2, 0.65, 0);
+    const cubics = fitPolyChainToCubics(spanPts, tHat1, tHat2, maxErr, 0);
     if (cubics && cubics.length > 0) {
       for (const c of cubics) {
         parts.push(
@@ -1076,11 +1229,12 @@ function mergeFacesToPathDataWithLoops(
   }
 
   const used = new Set<number>();
-  const loops: Pt[][] = [];
+  const simplifiedLoops: BoundaryLoop[] = [];
 
   for (const startId of keptEdges) {
     if (used.has(startId)) continue;
     const loopPts: Pt[] = [];
+    const loopCurves: boolean[] = [];
     let cur = startId;
     let guard = 0;
 
@@ -1088,6 +1242,7 @@ function mergeFacesToPathDataWithLoops(
       used.add(cur);
       const he = halfEdges[cur];
       loopPts.push(vertices[he.u]);
+      loopCurves.push(he.isCurve);
       const candidates = (boundaryByStart.get(he.v) ?? []).filter((cid) => !used.has(cid));
       if (candidates.length === 0) break;
       if (candidates.length === 1) {
@@ -1111,14 +1266,14 @@ function mergeFacesToPathDataWithLoops(
     }
 
     if (loopPts.length >= 3) {
-      const simplified = simplifyCollinearRing(loopPts);
-      loops.push(simplified);
+      const simplified = simplifyCollinearLoop(loopPts, loopCurves);
+      simplifiedLoops.push(simplified);
     }
   }
 
   return {
-    d: loops.map(ringToCleanSvgPath).filter(Boolean).join(' '),
-    loops,
+    d: simplifiedLoops.map(ringToCleanSvgPath).filter(Boolean).join(' '),
+    loops: simplifiedLoops.map((l) => l.ring),
   };
 }
 
@@ -1156,7 +1311,7 @@ export function computeAdvancedBoolean(
 ): Path[] {
   if (objects.length < 2) return [];
 
-  const shapeContours = objects.map((obj) => extractObjectContours(obj));
+  const shapeContours = objects.map((obj) => extractTaggedObjectContours(obj));
   const primary = objects[0];
   const topObj = objects[objects.length - 1];
   const {vertices, halfEdges, faces} = buildPlanarFaces(shapeContours);
@@ -1181,9 +1336,16 @@ export function computeAdvancedBoolean(
   }
 
   if (op === 'divide') {
+    const coveredFaces = faces
+      .filter((face) => anyCovered(face.coveredShapes))
+      .sort((a, b) => {
+        const ca = a.coveredShapes.filter(Boolean).length;
+        const cb = b.coveredShapes.filter(Boolean).length;
+        if (ca !== cb) return ca - cb;
+        return b.area - a.area;
+      });
     const results: Path[] = [];
-    for (const face of faces) {
-      if (!anyCovered(face.coveredShapes)) continue;
+    for (const face of coveredFaces) {
       const d = mergeFacesToPathData(vertices, halfEdges, new Set([face.id]));
       if (!d) continue;
       // Pick topmost covering object's fill for natural color preservation
@@ -1275,13 +1437,16 @@ export function computeAdvancedBoolean(
  */
 export function extractShapeBuilderRegions(objects: FabricObject[]): {
   regions: PlanarRegion[];
-  mergeRegionIds: (regionIds: string[], subtract: boolean) => Array<{d: string; sourceIds: string[]; fill: string}>;
+  mergeRegionIds: (
+    regionIds: string[],
+    subtract: boolean
+  ) => Array<{d: string; sourceIds: string[]; fill: string; isMerged?: boolean}>;
 } {
   if (objects.length === 0) {
     return {regions: [], mergeRegionIds: () => []};
   }
 
-  const shapeContours = objects.map((o) => extractObjectContours(o));
+  const shapeContours = objects.map((o) => extractTaggedObjectContours(o));
   const ids = objects.map((o, idx) => (o as unknown as {creovaId?: string}).creovaId || `s-${idx}`);
   const {vertices, halfEdges, faces} = buildPlanarFaces(shapeContours);
 
@@ -1339,21 +1504,11 @@ export function extractShapeBuilderRegions(objects: FabricObject[]): {
     if (affectedFaceIds.size === 0) return [];
 
     // Recompute affected source objects:
-    // - If subtract: remove `affectedFaceIds` from every covered object, emitting merged leftover contours per shape!
-    // - If unite: merge `affectedFaceIds` into ONE combined contour, while subtracting `affectedFaceIds` from any source objects that still have untouched faces!
-    const results: Array<{d: string; sourceIds: string[]; fill: string}> = [];
-
-    if (!subtract) {
-      const mergedD = mergeFacesToPathData(vertices, halfEdges, affectedFaceIds);
-      const firstReg = regions.find((r) => selSet.has(r.id));
-      if (mergedD) {
-        results.push({
-          d: mergedD,
-          sourceIds: [...affectedSourceIndices].map((idx) => ids[idx]),
-          fill: firstReg?.fill ?? '#8174D9',
-        });
-      }
-    }
+    // - If subtract: remove `affectedFaceIds` from every covered object, emitting merged leftover contours per shape.
+    // - If unite: emit remaining untouched surrounding fragments FIRST (lower z-order), and emit
+    //   the newly created/merged region LAST (`isMerged: true`) so it sits cleanly ON TOP and is
+    //   immediately selectable without moving surrounding shapes out of the way.
+    const results: Array<{d: string; sourceIds: string[]; fill: string; isMerged?: boolean}> = [];
 
     for (const srcIdx of affectedSourceIndices) {
       const remaining = new Set<number>();
@@ -1370,8 +1525,22 @@ export function extractShapeBuilderRegions(objects: FabricObject[]): {
             d: remD,
             sourceIds: [ids[srcIdx]],
             fill: typeof srcObj.fill === 'string' && srcObj.fill ? srcObj.fill : '#8174D9',
+            isMerged: false,
           });
         }
+      }
+    }
+
+    if (!subtract) {
+      const mergedD = mergeFacesToPathData(vertices, halfEdges, affectedFaceIds);
+      const firstReg = regions.find((r) => selSet.has(r.id));
+      if (mergedD) {
+        results.push({
+          d: mergedD,
+          sourceIds: [...affectedSourceIndices].map((idx) => ids[idx]),
+          fill: firstReg?.fill ?? '#8174D9',
+          isMerged: true,
+        });
       }
     }
 

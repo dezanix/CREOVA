@@ -1,5 +1,5 @@
 import {type FabricObject, Path, Point, Polygon, Rect, util} from 'fabric';
-import {computeAdvancedBoolean} from './booleanEngine';
+import {computeAdvancedBoolean, extractObjectContours, pointInContours} from './booleanEngine';
 import {preservePathWorldTransform} from './vectorNodeModel';
 
 export interface VectorNode {
@@ -175,6 +175,11 @@ function getWorldTopLeft(obj: FabricObject): {left: number; top: number} {
   return {left: obj.left ?? 0, top: obj.top ?? 0};
 }
 
+function fmtCoord(n: number): string {
+  const rounded = Math.round(n * 1000) / 1000;
+  return Object.is(rounded, -0) ? '0' : String(rounded);
+}
+
 /**
  * Converts a Rect, Circle, Ellipse, Polygon, or Path into an editable artboard-space SVG Path string.
  */
@@ -192,12 +197,14 @@ export function objectToSvgPathData(obj: FabricObject): string | null {
       const mat = obj.calcTransformMatrix();
       const hw = uw / 2;
       const hh = uh / 2;
-      const rx = Math.min(hw, (obj as Rect).rx ?? 0);
-      const ry = Math.min(hh, (obj as Rect).ry ?? rx);
+      const rawRx = (obj as Rect).rx || 0;
+      const rawRy = (obj as Rect).ry || rawRx;
+      const rx = Math.min(hw, rawRx);
+      const ry = Math.min(hh, rawRy);
       const tx = (px: number, py: number) => util.transformPoint(new Point(px, py), mat);
       if (rx <= 0.1 || ry <= 0.1) {
         const corners = [tx(-hw, -hh), tx(hw, -hh), tx(hw, hh), tx(-hw, hh)];
-        return `${corners.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(2)} ${p.y.toFixed(2)}`).join(' ')} Z`;
+        return `${corners.map((p, i) => `${i === 0 ? 'M' : 'L'} ${fmtCoord(p.x)} ${fmtCoord(p.y)}`).join(' ')} Z`;
       }
       const p0 = tx(-hw + rx, -hh);
       const p1 = tx(hw - rx, -hh);
@@ -212,32 +219,35 @@ export function objectToSvgPathData(obj: FabricObject): string | null {
       const p7 = tx(-hw, -hh + ry);
       const q4 = tx(-hw, -hh);
       return [
-        `M ${p0.x.toFixed(2)} ${p0.y.toFixed(2)}`,
-        `L ${p1.x.toFixed(2)} ${p1.y.toFixed(2)}`,
-        `Q ${q1.x.toFixed(2)} ${q1.y.toFixed(2)} ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`,
-        `L ${p3.x.toFixed(2)} ${p3.y.toFixed(2)}`,
-        `Q ${q2.x.toFixed(2)} ${q2.y.toFixed(2)} ${p4.x.toFixed(2)} ${p4.y.toFixed(2)}`,
-        `L ${p5.x.toFixed(2)} ${p5.y.toFixed(2)}`,
-        `Q ${q3.x.toFixed(2)} ${q3.y.toFixed(2)} ${p6.x.toFixed(2)} ${p6.y.toFixed(2)}`,
-        `L ${p7.x.toFixed(2)} ${p7.y.toFixed(2)}`,
-        `Q ${q4.x.toFixed(2)} ${q4.y.toFixed(2)} ${p0.x.toFixed(2)} ${p0.y.toFixed(2)}`,
+        `M ${fmtCoord(p0.x)} ${fmtCoord(p0.y)}`,
+        `L ${fmtCoord(p1.x)} ${fmtCoord(p1.y)}`,
+        `Q ${fmtCoord(q1.x)} ${fmtCoord(q1.y)} ${fmtCoord(p2.x)} ${fmtCoord(p2.y)}`,
+        `L ${fmtCoord(p3.x)} ${fmtCoord(p3.y)}`,
+        `Q ${fmtCoord(q2.x)} ${fmtCoord(q2.y)} ${fmtCoord(p4.x)} ${fmtCoord(p4.y)}`,
+        `L ${fmtCoord(p5.x)} ${fmtCoord(p5.y)}`,
+        `Q ${fmtCoord(q3.x)} ${fmtCoord(q3.y)} ${fmtCoord(p6.x)} ${fmtCoord(p6.y)}`,
+        `L ${fmtCoord(p7.x)} ${fmtCoord(p7.y)}`,
+        `Q ${fmtCoord(q4.x)} ${fmtCoord(q4.y)} ${fmtCoord(p0.x)} ${fmtCoord(p0.y)}`,
         'Z',
       ].join(' ');
     }
-    const r = Math.min(w / 2, h / 2, ((obj as Rect).rx ?? 0) * sx);
-    if (r <= 0) {
-      return `M ${left} ${top} L ${left + w} ${top} L ${left + w} ${top + h} L ${left} ${top + h} Z`;
+    const rawRx = (obj as Rect).rx || 0;
+    const rawRy = (obj as Rect).ry || rawRx;
+    const rx = Math.min(w / 2, rawRx * Math.abs(sx));
+    const ry = Math.min(h / 2, rawRy * Math.abs(sy));
+    if (rx <= 0.05 || ry <= 0.05) {
+      return `M ${fmtCoord(left)} ${fmtCoord(top)} L ${fmtCoord(left + w)} ${fmtCoord(top)} L ${fmtCoord(left + w)} ${fmtCoord(top + h)} L ${fmtCoord(left)} ${fmtCoord(top + h)} Z`;
     }
     return [
-      `M ${left + r} ${top}`,
-      `L ${left + w - r} ${top}`,
-      `Q ${left + w} ${top} ${left + w} ${top + r}`,
-      `L ${left + w} ${top + h - r}`,
-      `Q ${left + w} ${top + h} ${left + w - r} ${top + h}`,
-      `L ${left + r} ${top + h}`,
-      `Q ${left} ${top + h} ${left} ${top + h - r}`,
-      `L ${left} ${top + r}`,
-      `Q ${left} ${top} ${left + r} ${top}`,
+      `M ${fmtCoord(left + rx)} ${fmtCoord(top)}`,
+      `L ${fmtCoord(left + w - rx)} ${fmtCoord(top)}`,
+      `Q ${fmtCoord(left + w)} ${fmtCoord(top)} ${fmtCoord(left + w)} ${fmtCoord(top + ry)}`,
+      `L ${fmtCoord(left + w)} ${fmtCoord(top + h - ry)}`,
+      `Q ${fmtCoord(left + w)} ${fmtCoord(top + h)} ${fmtCoord(left + w - rx)} ${fmtCoord(top + h)}`,
+      `L ${fmtCoord(left + rx)} ${fmtCoord(top + h)}`,
+      `Q ${fmtCoord(left)} ${fmtCoord(top + h)} ${fmtCoord(left)} ${fmtCoord(top + h - ry)}`,
+      `L ${fmtCoord(left)} ${fmtCoord(top + ry)}`,
+      `Q ${fmtCoord(left)} ${fmtCoord(top)} ${fmtCoord(left + rx)} ${fmtCoord(top)}`,
       'Z',
     ].join(' ');
   }
@@ -254,11 +264,11 @@ export function objectToSvgPathData(obj: FabricObject): string | null {
         util.transformPoint(new Point(hw, hh), mat),
         util.transformPoint(new Point(-hw, hh), mat),
       ];
-      return `${pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(2)} ${p.y.toFixed(2)}`).join(' ')} Z`;
+      return `${pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${fmtCoord(p.x)} ${fmtCoord(p.y)}`).join(' ')} Z`;
     }
     const w = uw * sx;
     const h = uh * sy;
-    return `M ${(left + w / 2).toFixed(2)} ${top.toFixed(2)} L ${(left + w).toFixed(2)} ${(top + h).toFixed(2)} L ${left.toFixed(2)} ${(top + h).toFixed(2)} Z`;
+    return `M ${fmtCoord(left + w / 2)} ${fmtCoord(top)} L ${fmtCoord(left + w)} ${fmtCoord(top + h)} L ${fmtCoord(left)} ${fmtCoord(top + h)} Z`;
   }
 
   if (obj.type === 'circle' || obj.type === 'ellipse') {
@@ -283,11 +293,11 @@ export function objectToSvgPathData(obj: FabricObject): string | null {
       const c7 = tx(-rx, -oy);
       const c8 = tx(-ox, -ry);
       return [
-        `M ${t0.x.toFixed(2)} ${t0.y.toFixed(2)}`,
-        `C ${c1.x.toFixed(2)} ${c1.y.toFixed(2)} ${c2.x.toFixed(2)} ${c2.y.toFixed(2)} ${t1.x.toFixed(2)} ${t1.y.toFixed(2)}`,
-        `C ${c3.x.toFixed(2)} ${c3.y.toFixed(2)} ${c4.x.toFixed(2)} ${c4.y.toFixed(2)} ${t2.x.toFixed(2)} ${t2.y.toFixed(2)}`,
-        `C ${c5.x.toFixed(2)} ${c5.y.toFixed(2)} ${c6.x.toFixed(2)} ${c6.y.toFixed(2)} ${t3.x.toFixed(2)} ${t3.y.toFixed(2)}`,
-        `C ${c7.x.toFixed(2)} ${c7.y.toFixed(2)} ${c8.x.toFixed(2)} ${c8.y.toFixed(2)} ${t0.x.toFixed(2)} ${t0.y.toFixed(2)}`,
+        `M ${fmtCoord(t0.x)} ${fmtCoord(t0.y)}`,
+        `C ${fmtCoord(c1.x)} ${fmtCoord(c1.y)} ${fmtCoord(c2.x)} ${fmtCoord(c2.y)} ${fmtCoord(t1.x)} ${fmtCoord(t1.y)}`,
+        `C ${fmtCoord(c3.x)} ${fmtCoord(c3.y)} ${fmtCoord(c4.x)} ${fmtCoord(c4.y)} ${fmtCoord(t2.x)} ${fmtCoord(t2.y)}`,
+        `C ${fmtCoord(c5.x)} ${fmtCoord(c5.y)} ${fmtCoord(c6.x)} ${fmtCoord(c6.y)} ${fmtCoord(t3.x)} ${fmtCoord(t3.y)}`,
+        `C ${fmtCoord(c7.x)} ${fmtCoord(c7.y)} ${fmtCoord(c8.x)} ${fmtCoord(c8.y)} ${fmtCoord(t0.x)} ${fmtCoord(t0.y)}`,
         'Z',
       ].join(' ');
     }
@@ -300,11 +310,11 @@ export function objectToSvgPathData(obj: FabricObject): string | null {
     const ox = rx * k;
     const oy = ry * k;
     return [
-      `M ${cx} ${cy - ry}`,
-      `C ${cx + ox} ${cy - ry} ${cx + rx} ${cy - oy} ${cx + rx} ${cy}`,
-      `C ${cx + rx} ${cy + oy} ${cx + ox} ${cy + ry} ${cx} ${cy + ry}`,
-      `C ${cx - ox} ${cy + ry} ${cx - rx} ${cy + oy} ${cx - rx} ${cy}`,
-      `C ${cx - rx} ${cy - oy} ${cx - ox} ${cy - ry} ${cx} ${cy - ry}`,
+      `M ${fmtCoord(cx)} ${fmtCoord(cy - ry)}`,
+      `C ${fmtCoord(cx + ox)} ${fmtCoord(cy - ry)} ${fmtCoord(cx + rx)} ${fmtCoord(cy - oy)} ${fmtCoord(cx + rx)} ${fmtCoord(cy)}`,
+      `C ${fmtCoord(cx + rx)} ${fmtCoord(cy + oy)} ${fmtCoord(cx + ox)} ${fmtCoord(cy + ry)} ${fmtCoord(cx)} ${fmtCoord(cy + ry)}`,
+      `C ${fmtCoord(cx - ox)} ${fmtCoord(cy + ry)} ${fmtCoord(cx - rx)} ${fmtCoord(cy + oy)} ${fmtCoord(cx - rx)} ${fmtCoord(cy)}`,
+      `C ${fmtCoord(cx - rx)} ${fmtCoord(cy - oy)} ${fmtCoord(cx - ox)} ${fmtCoord(cy - ry)} ${fmtCoord(cx)} ${fmtCoord(cy - ry)}`,
       'Z',
     ].join(' ');
   }
@@ -318,7 +328,7 @@ export function objectToSvgPathData(obj: FabricObject): string | null {
       const offset = poly.pathOffset ?? {x: 0, y: 0};
       const cmds = pts.map((p, i) => {
         const tp = util.transformPoint(new Point(p.x - offset.x, p.y - offset.y), mat);
-        return `${i === 0 ? 'M' : 'L'} ${tp.x.toFixed(1)} ${tp.y.toFixed(1)}`;
+        return `${i === 0 ? 'M' : 'L'} ${fmtCoord(tp.x)} ${fmtCoord(tp.y)}`;
       });
       return `${cmds.join(' ')} Z`;
     }
@@ -327,16 +337,13 @@ export function objectToSvgPathData(obj: FabricObject): string | null {
     const cmds = pts.map((p, i) => {
       const px = left + (p.x - minX) * sx;
       const py = top + (p.y - minY) * sy;
-      return `${i === 0 ? 'M' : 'L'} ${px.toFixed(1)} ${py.toFixed(1)}`;
+      return `${i === 0 ? 'M' : 'L'} ${fmtCoord(px)} ${fmtCoord(py)}`;
     });
     return `${cmds.join(' ')} Z`;
   }
 
   if (obj.type === 'path') {
     const pathObj = obj as Path;
-    if (!obj.canvas) {
-      return pathObj.path.map((seg) => seg.join(' ')).join(' ');
-    }
     const mat = pathObj.calcTransformMatrix();
     const offset = pathObj.pathOffset ?? {x: 0, y: 0};
     const tx = (x: number, y: number) =>
@@ -346,18 +353,18 @@ export function objectToSvgPathData(obj: FabricObject): string | null {
         const cmd = String(seg[0]);
         if (cmd === 'M' || cmd === 'L') {
           const p = tx(Number(seg[1]), Number(seg[2]));
-          return `${cmd} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
+          return `${cmd} ${fmtCoord(p.x)} ${fmtCoord(p.y)}`;
         }
         if (cmd === 'Q') {
           const c = tx(Number(seg[1]), Number(seg[2]));
           const p = tx(Number(seg[3]), Number(seg[4]));
-          return `Q ${c.x.toFixed(1)} ${c.y.toFixed(1)} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
+          return `Q ${fmtCoord(c.x)} ${fmtCoord(c.y)} ${fmtCoord(p.x)} ${fmtCoord(p.y)}`;
         }
         if (cmd === 'C') {
           const c1 = tx(Number(seg[1]), Number(seg[2]));
           const c2 = tx(Number(seg[3]), Number(seg[4]));
           const p = tx(Number(seg[5]), Number(seg[6]));
-          return `C ${c1.x.toFixed(1)} ${c1.y.toFixed(1)} ${c2.x.toFixed(1)} ${c2.y.toFixed(1)} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
+          return `C ${fmtCoord(c1.x)} ${fmtCoord(c1.y)} ${fmtCoord(c2.x)} ${fmtCoord(c2.y)} ${fmtCoord(p.x)} ${fmtCoord(p.y)}`;
         }
         return cmd;
       })
@@ -599,6 +606,13 @@ export function isPointInsideShape(obj: FabricObject, x: number, y: number): boo
     const rx = Math.max(1, w / 2 + 2);
     const ry = Math.max(1, h / 2 + 2);
     return (local.x * local.x) / (rx * rx) + (local.y * local.y) / (ry * ry) <= 1;
+  }
+
+  if (obj.type === 'path') {
+    const contours = extractObjectContours(obj, 12);
+    if (contours.length > 0) {
+      return pointInContours({x, y}, contours);
+    }
   }
 
   if (obj.type === 'polygon' || obj.type === 'path') {

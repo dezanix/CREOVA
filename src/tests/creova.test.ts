@@ -737,6 +737,7 @@ describe('CREOVA Universal Corner Radius Engine (All Shapes & Per-Corner Control
 
 import {Canvas as FabricCanvas, Line as FabricLine, Point as FabricPoint, util as fabricUtil} from 'fabric';
 import {
+  applyDeltaToSelectedCorners,
   applyRadiusToSelectedCorners,
   toggleCornerSelection,
 } from '../utils/cornerRadiusEngine';
@@ -796,6 +797,25 @@ describe('CREOVA Direct Multi-Corner, Node Model, Planar Booleans & Vector Appea
     const updatedCfg = applyRadiusToSelectedCorners(info, [0, 2], 34);
     expect(updatedCfg.mode).toBe('individual');
     expect(updatedCfg.radii).toEqual([34, 10, 34, 22]);
+
+    // Relative delta preserves unequal differences between selected corners and leaves others intact
+    const deltaCfg = applyDeltaToSelectedCorners(
+      {...info, config: updatedCfg},
+      [1, 3],
+      12
+    );
+    expect(deltaCfg.mode).toBe('individual');
+    expect(deltaCfg.radii).toEqual([34, 22, 34, 34]);
+
+    // Mixed curved+straight closed path detects all 4 real corners (both straight-straight and straight-curve junctions)
+    const mixedClosed = new FabricPath(
+      'M 0 0 L 100 0 C 120 40 120 80 100 100 L 0 100 L 0 0 Z',
+      {originX: 'left', originY: 'top'}
+    );
+    const mixedInfo = getShapeCornerInfo(mixedClosed);
+    expect(mixedInfo.cornerCount).toBe(4);
+    expect(mixedInfo.vertices[0].x).toBe(0);
+    expect(mixedInfo.vertices[0].y).toBe(0);
   });
 
   it('parses subpaths, subdivides Beziers via de Casteljau, breaks, joins, reverses, aligns, and deletes nodes', () => {
@@ -1185,4 +1205,165 @@ describe('CREOVA Precision Shift Draw, Axis-Locked Copy & Boolean Corner Reducti
     expect(hugeInter[0].path.some((cmd) => cmd[0] === 'C')).toBe(true);
     expect(hugeInter[0].path.length).toBeLessThanOrEqual(12);
   });
+
+  it('computes clean Booleans on corner-rounded Rects, custom individual corners, and rounded Polygons', () => {
+    const rA = new FabricRect({
+      originX: 'left',
+      originY: 'top',
+      left: 100,
+      top: 100,
+      width: 140,
+      height: 100,
+      rx: 16,
+      ry: 16,
+      fill: '#8174D9',
+    });
+    const rB = new FabricRect({
+      originX: 'left',
+      originY: 'top',
+      left: 170,
+      top: 130,
+      width: 140,
+      height: 100,
+      rx: 16,
+      ry: 16,
+      fill: '#C6F1DF',
+    });
+
+    for (const op of ['union', 'subtract', 'intersect', 'exclude', 'divide', 'split', 'trim'] as const) {
+      const out = computeAdvancedBoolean([rA, rB], op);
+      expect(out.length).toBeGreaterThan(0);
+      expect(JSON.stringify(out[0].path)).not.toContain('NaN');
+      expect((out[0].width ?? 0)).toBeGreaterThan(5);
+      expect((out[0].height ?? 0)).toBeGreaterThan(5);
+    }
+
+    // Small corner radius (rx = 6), pill (rx = 48), and rx-only (ry = 0)
+    const smallR1 = new FabricRect({originX: 'left', originY: 'top', left: 0, top: 0, width: 120, height: 80, rx: 6, ry: 0});
+    const smallR2 = new FabricRect({originX: 'left', originY: 'top', left: 50, top: 0, width: 120, height: 80, rx: 6, ry: 0});
+    const alignedUnion = computeAdvancedBoolean([smallR1, smallR2], 'union');
+    expect(alignedUnion).toHaveLength(1);
+    expect(alignedUnion[0].path.some((seg) => seg[0] === 'C')).toBe(true);
+
+    const pill1 = new FabricRect({originX: 'left', originY: 'top', left: 0, top: 0, width: 160, height: 96, rx: 48, ry: 48});
+    const pill2 = new FabricRect({originX: 'left', originY: 'top', left: 70, top: 20, width: 160, height: 96, rx: 48, ry: 48});
+    const pillInter = computeAdvancedBoolean([pill1, pill2], 'intersect');
+    expect(pillInter).toHaveLength(1);
+    expect(pillInter[0].path.some((seg) => seg[0] === 'C')).toBe(true);
+
+    // Individual custom corner styles (round, chamfer, squircle, scoop)
+    const baseRect = new FabricRect({originX: 'left', originY: 'top', left: 20, top: 20, width: 140, height: 110});
+    const customIndiv = applyCornerConfigToSingleObject(baseRect, {
+      mode: 'individual',
+      uniformRadius: 0,
+      radii: [36, 0, 24, 8],
+      style: 'round',
+      smoothing: 0,
+    }).object;
+    const squircleObj = applyCornerConfigToSingleObject(
+      new FabricRect({originX: 'left', originY: 'top', left: 85, top: 55, width: 140, height: 110}),
+      {mode: 'uniform', uniformRadius: 20, radii: [20, 20, 20, 20], style: 'squircle', smoothing: 0.7}
+    ).object;
+    const scoopObj = applyCornerConfigToSingleObject(
+      new FabricRect({originX: 'left', originY: 'top', left: 85, top: 55, width: 140, height: 110}),
+      {mode: 'uniform', uniformRadius: 18, radii: [18, 18, 18, 18], style: 'scoop', smoothing: 0}
+    ).object;
+    const chamferObj = applyCornerConfigToSingleObject(
+      new FabricRect({originX: 'left', originY: 'top', left: 85, top: 55, width: 140, height: 110}),
+      {mode: 'uniform', uniformRadius: 18, radii: [18, 18, 18, 18], style: 'chamfer', smoothing: 0}
+    ).object;
+
+    for (const partner of [squircleObj, scoopObj, chamferObj]) {
+      for (const op of ['union', 'subtract', 'intersect'] as const) {
+        const res = computeAdvancedBoolean([customIndiv, partner], op);
+        expect(res).toHaveLength(1);
+        expect((res[0].width ?? 0)).toBeGreaterThan(10);
+      }
+    }
+
+    // Rounded Polygon
+    const hex = new FabricPolygon(createRegularPolygonPoints(6, 70), {originX: 'left', originY: 'top', left: 10, top: 10});
+    const roundedHex = applyCornerConfigToSingleObject(hex, {
+      mode: 'uniform',
+      uniformRadius: 16,
+      radii: [16, 16, 16, 16, 16, 16],
+      style: 'round',
+      smoothing: 0,
+    }).object;
+    const hexSub = computeAdvancedBoolean([roundedHex, squircleObj], 'subtract');
+    expect(hexSub).toHaveLength(1);
+    expect(hexSub[0].path.some((seg) => seg[0] === 'C')).toBe(true);
+  });
+
+  it('orders Shape Builder merged result LAST (topmost) after surrounding leftover fragments', () => {
+    const a = new FabricRect({originX: 'left', originY: 'top', left: 0, top: 0, width: 120, height: 120, fill: '#8174D9'});
+    const b = new FabricRect({originX: 'left', originY: 'top', left: 40, top: 40, width: 120, height: 120, fill: '#C6F1DF'});
+    const arrangement = extractShapeBuilderRegions([a, b]);
+    const interReg = arrangement.regions.find((r) => r.sourceIndices.length === 2)!;
+    const out = arrangement.mergeRegionIds([interReg.id], false);
+    expect(out.length).toBe(3);
+    expect(out[0].isMerged).toBe(false);
+    expect(out[1].isMerged).toBe(false);
+    expect(out[out.length - 1].isMerged).toBe(true);
+  });
+
+  it('keeps pre-existing corners selectable and editable after modifying a vector (node drag, curve handles, Convert to Path, and rounded fillets)', () => {
+    // 1. Default Rect (rx = 16) converted to Path preserves all 4 corner fillet arcs as selectable corners with radius 16
+    const bakedRectPath = new FabricPath(
+      'M 16 0 L 144 0 C 152.84 0 160 7.16 160 16 L 160 84 C 160 92.84 152.84 100 144 100 L 16 100 C 7.16 100 0 92.84 0 84 L 0 16 C 0 7.16 7.16 0 16 0 Z',
+      {originX: 'left', originY: 'top'}
+    );
+    const bakedInfo = getShapeCornerInfo(bakedRectPath);
+    expect(bakedInfo.supported).toBe(true);
+    expect(bakedInfo.cornerCount).toBe(4);
+    expect(bakedInfo.config.radii).toEqual([16, 16, 16, 16]);
+
+    // Modifying ONLY corner 0 and corner 2 works cleanly on the converted path
+    const selectiveCfg = applyRadiusToSelectedCorners(bakedInfo, [0, 2], 28);
+    const afterCornerEdit = applyCornerConfigToSingleObject(bakedRectPath, selectiveCfg).object as FabricPath;
+    const infoAfterEdit = getShapeCornerInfo(afterCornerEdit);
+    expect(infoAfterEdit.cornerCount).toBe(4);
+    expect(infoAfterEdit.config.radii[0]).toBe(28);
+    expect(infoAfterEdit.config.radii[1]).toBe(16);
+    expect(infoAfterEdit.config.radii[2]).toBe(28);
+    expect(infoAfterEdit.config.radii[3]).toBe(16);
+
+    // 2. Modifying an anchor node or Bezier curve handle on a path keeps all pre-existing corners selectable
+    const baseQuad = new FabricPath('M 0 0 L 120 0 L 120 100 L 0 100 Z', {originX: 'left', originY: 'top'});
+    const subs = parsePathToSubpaths(baseQuad);
+    // Curve the top edge by pulling out-handle on anchor 0 and in-handle on anchor 1
+    subs[0].anchors[0].outX = 35;
+    subs[0].anchors[0].outY = -30;
+    subs[0].anchors[1].inX = 85;
+    subs[0].anchors[1].inY = -30;
+    const curvedTopPath = buildFabricPathFromSubpaths(baseQuad, subs);
+
+    const curvedInfo = getShapeCornerInfo(curvedTopPath);
+    expect(curvedInfo.supported).toBe(true);
+    expect(curvedInfo.cornerCount).toBe(4);
+
+    // Select curve-adjacent corner 0 and bottom-right corner 2 and round both cleanly
+    const curvedRoundedCfg = applyRadiusToSelectedCorners(curvedInfo, [0, 2], 14);
+    const curvedRoundedPath = applyCornerConfigToSingleObject(curvedTopPath, curvedRoundedCfg).object as FabricPath;
+    const curvedRoundedInfo = getShapeCornerInfo(curvedRoundedPath);
+    expect(curvedRoundedInfo.cornerCount).toBe(4);
+    expect(curvedRoundedInfo.config.radii[0]).toBeGreaterThanOrEqual(12);
+    expect(curvedRoundedInfo.config.radii[2]).toBeGreaterThanOrEqual(12);
+
+    // 3. Modifying a single node on an ALREADY rounded Path still keeps existing corners selectable
+    const subsModified = parsePathToSubpaths(curvedRoundedPath);
+    subsModified[0].anchors[subsModified[0].anchors.length - 1].x -= 15;
+    const postNodeMove = buildFabricPathFromSubpaths(curvedRoundedPath, subsModified);
+    const postMoveInfo = getShapeCornerInfo(postNodeMove);
+    expect(postMoveInfo.supported).toBe(true);
+    expect(postMoveInfo.cornerCount).toBeGreaterThanOrEqual(3);
+
+    // 4. Ellipse/Circle converted to 4 smooth cubic arcs does NOT hallucinate sharp corners
+    const circlePath = new FabricPath(
+      'M 50 0 C 77.61 0 100 22.39 100 50 C 100 77.61 77.61 100 50 100 C 22.39 100 0 77.61 0 50 C 0 22.39 22.39 0 50 0 Z',
+      {originX: 'left', originY: 'top'}
+    );
+    expect(getShapeCornerInfo(circlePath).cornerCount).toBe(0);
+  });
 });
+
